@@ -1,161 +1,82 @@
-"use client";
+import { NextRequest, NextResponse } from "next/server";
+import { GoogleGenAI, Type } from "@google/genai";
 
-import React, { useState } from "react";
-import { supabase } from "@/lib/supabase";
+const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 
-export interface QuizQuestion {
-  id: string;
-  question: string;
-  options: string[];
-  correctIndex: number;
-  explanation?: string;
-  timestampSec?: number;
-}
+export async function POST(req: NextRequest) {
+  try {
+    const formData = await req.formData();
+    const file = formData.get("video") as File | null;
+    const title = (formData.get("title") as string) || "Training Video";
+    const questionCount = Number(formData.get("count") || 5);
 
-interface QuizPanelProps {
-  videoId: string;
-  questions: QuizQuestion[];
-  variant: "sidebar" | "below";
-  onJumpToSecond?: (seconds: number) => void;
-}
-
-export function QuizPanel({
-  videoId,
-  questions,
-  variant,
-  onJumpToSecond,
-}: QuizPanelProps) {
-  const [traineeName, setTraineeName] = useState("");
-  const [selectedAnswers, setSelectedAnswers] = useState<Record<string, number>>({});
-  const [submitted, setSubmitted] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
-
-  if (!questions.length) {
-    return (
-      <div className="rounded-xl border p-4 text-sm text-gray-500">
-        No quiz generated for this video yet.
-      </div>
-    );
-  }
-
-  const score = questions.reduce(
-    (acc, q) => (selectedAnswers[q.id] === q.correctIndex ? acc + 1 : acc),
-    0
-  );
-
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    if (!traineeName.trim()) {
-      setStatusMessage("Please enter your name before submitting.");
-      return;
+    if (!file) {
+      return NextResponse.json({ error: "No video file provided" }, { status: 400 });
     }
 
-    const client = supabase;
-    if (!client) {
-      setStatusMessage("Supabase client is not configured.");
-      return;
-    }
-
-    setSaving(true);
-    setStatusMessage(null);
-
-    const { error } = await client.from("quiz_results").insert({
-      video_id: videoId,
-      trainee_name: traineeName.trim(),
-      score,
-      total_questions: questions.length,
-      answers: selectedAnswers,
+    // Upload the video to Gemini Files API so the model can inspect it
+    const uploaded = await ai.files.upload({
+      file,
+      config: { mimeType: file.type || "video/mp4" },
     });
 
-    setSaving(false);
-    if (error) {
-      setStatusMessage("Could not save quiz result. Check Supabase policies.");
-    } else {
-      setSubmitted(true);
-      setStatusMessage(`Recorded! Score: ${score}/${questions.length}`);
+    if (!uploaded.name) {
+      return NextResponse.json(
+        { error: "Uploaded file missing resource name" },
+        { status: 500 }
+      );
     }
+
+    const fileName = uploaded.name;
+
+    // Wait until Gemini finishes processing the video
+    let fileState = await ai.files.get({ name: fileName });
+    while (fileState.state === "PROCESSING") {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      fileState = await ai.files.get({ name: fileName });
+    }
+
+    if (fileState.state === "FAILED") {
+      await ai.files.delete({ name: fileName }).catch(() => {});
+      return NextResponse.json({ error: "Video processing failed" }, { status: 500 });
+    }
+
+    const response = await ai.models.generateContent({
+      model: "gemini-2.5-flash",
+      contents: [
+        uploaded,
+        `Create ${questionCount} multiple-choice quiz questions based on the training video "${title}". Each question must have 4 options, the index (0-3) of the correct option, a short explanation, and an approximate timestamp in seconds where the answer is discussed.`,
+      ],
+      config: {
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              id: { type: Type.STRING },
+              question: { type: Type.STRING },
+              options: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+              correctIndex: { type: Type.INTEGER },
+              explanation: { type: Type.STRING },
+              timestampSec: { type: Type.INTEGER },
+            },
+            required: ["id", "question", "options", "correctIndex"],
+          },
+        },
+      },
+    });
+
+    // Clean up temporary file after generating questions
+    await ai.files.delete({ name: fileName }).catch(() => {});
+
+    const questions = JSON.parse(response.text || "[]");
+    return NextResponse.json({ questions });
+  } catch (err) {
+    console.error("Quiz generation error:", err);
+    return NextResponse.json({ error: "Failed to generate quiz" }, { status: 500 });
   }
-
-  return (
-    <form
-      onSubmit={handleSubmit}
-      className={`rounded-xl border bg-white p-4 shadow-sm ${
-        variant === "sidebar" ? "max-h-[75vh] overflow-y-auto" : "mt-4"
-      }`}
-    >
-      <div className="mb-3 flex items-center justify-between">
-        <h3 className="font-semibold text-base">
-          {variant === "sidebar" ? "Live Sidebar Quiz" : "Video Assessment Quiz"}
-        </h3>
-        <span className="text-xs text-gray-500">{questions.length} Questions</span>
-      </div>
-
-      <input
-        type="text"
-        placeholder="Your name (required to record score)"
-        value={traineeName}
-        onChange={(e) => setTraineeName(e.target.value)}
-        className="mb-4 w-full rounded-lg border px-3 py-2 text-sm"
-      />
-
-      <div className="space-y-4">
-        {questions.map((q, idx) => (
-          <div key={q.id} className="rounded-lg border p-3">
-            <div className="mb-2 flex items-start justify-between gap-2">
-              <p className="text-sm font-medium">
-                {idx + 1}. {q.question}
-              </p>
-              {typeof q.timestampSec === "number" && onJumpToSecond && (
-                <button
-                  type="button"
-                  onClick={() => onJumpToSecond(q.timestampSec!)}
-                  className="shrink-0 rounded bg-gray-100 px-2 py-0.5 text-xs text-blue-600 hover:bg-gray-200"
-                >
-                  {Math.floor(q.timestampSec / 60)}:
-                  {String(q.timestampSec % 60).padStart(2, "0")}
-                </button>
-              )}
-            </div>
-
-            <div className="space-y-1.5">
-              {q.options.map((opt, optIdx) => (
-                <label
-                  key={optIdx}
-                  className="flex cursor-pointer items-center gap-2 text-sm"
-                >
-                  <input
-                    type="radio"
-                    name={`${variant}-${q.id}`}
-                    checked={selectedAnswers[q.id] === optIdx}
-                    onChange={() =>
-                      setSelectedAnswers((prev) => ({ ...prev, [q.id]: optIdx }))
-                    }
-                  />
-                  <span>{opt}</span>
-                </label>
-              ))}
-            </div>
-
-            {submitted && q.explanation && (
-              <p className="mt-2 rounded bg-gray-50 p-2 text-xs text-gray-600">
-                {q.explanation}
-              </p>
-            )}
-          </div>
-        ))}
-      </div>
-
-      <div className="mt-4 flex items-center justify-between gap-3">
-        <button
-          type="submit"
-          disabled={saving}
-          className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
-        >
-          {saving ? "Saving..." : "Submit & Record Result"}
-        </button>
-        {statusMessage && <span className="text-xs font-medium">{statusMessage}</span>}
-      </div>
-    </form>
-  );
 }
