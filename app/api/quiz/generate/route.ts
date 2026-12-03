@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { GoogleGenAI, Type } from "@google/genai";
 
-const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY! });
 
 export async function POST(req: NextRequest) {
   try {
@@ -14,7 +14,6 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "No video file provided" }, { status: 400 });
     }
 
-    // Upload the video to Gemini Files API so the model can inspect it
     const uploaded = await ai.files.upload({
       file,
       config: { mimeType: file.type || "video/mp4" },
@@ -29,7 +28,6 @@ export async function POST(req: NextRequest) {
 
     const fileName = uploaded.name;
 
-    // Wait until Gemini finishes processing the video
     let fileState = await ai.files.get({ name: fileName });
     while (fileState.state === "PROCESSING") {
       await new Promise((resolve) => setTimeout(resolve, 2000));
@@ -56,10 +54,7 @@ export async function POST(req: NextRequest) {
             properties: {
               id: { type: Type.STRING },
               question: { type: Type.STRING },
-              options: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
+              options: { type: Type.ARRAY, items: { type: Type.STRING } },
               correctIndex: { type: Type.INTEGER },
               explanation: { type: Type.STRING },
               timestampSec: { type: Type.INTEGER },
@@ -70,7 +65,6 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    // Clean up temporary file after generating questions
     await ai.files.delete({ name: fileName }).catch(() => {});
 
     const questions = JSON.parse(response.text || "[]");
