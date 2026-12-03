@@ -20,14 +20,24 @@ export async function POST(req: NextRequest) {
       config: { mimeType: file.type || "video/mp4" },
     });
 
+    if (!uploaded.name) {
+      return NextResponse.json(
+        { error: "Uploaded file missing resource name" },
+        { status: 500 }
+      );
+    }
+
+    const fileName = uploaded.name;
+
     // Wait until Gemini finishes processing the video
-    let fileState = await ai.files.get({ name: uploaded.name });
+    let fileState = await ai.files.get({ name: fileName });
     while (fileState.state === "PROCESSING") {
       await new Promise((resolve) => setTimeout(resolve, 2000));
-      fileState = await ai.files.get({ name: uploaded.name });
+      fileState = await ai.files.get({ name: fileName });
     }
 
     if (fileState.state === "FAILED") {
+      await ai.files.delete({ name: fileName }).catch(() => {});
       return NextResponse.json({ error: "Video processing failed" }, { status: 500 });
     }
 
@@ -61,7 +71,7 @@ export async function POST(req: NextRequest) {
     });
 
     // Clean up temporary file after generating questions
-    await ai.files.delete({ name: uploaded.name }).catch(() => {});
+    await ai.files.delete({ name: fileName }).catch(() => {});
 
     const questions = JSON.parse(response.text || "[]");
     return NextResponse.json({ questions });
