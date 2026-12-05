@@ -3,8 +3,7 @@
 import { useEffect, useMemo, useState, useCallback, useRef } from "react";
 import Link from "next/link";
 import { supabase, supabaseConfigured } from "@/lib/supabase";
-import { PARTS, TrainingVideo } from "@/lib/types";
-import { QuizPanel, type QuizQuestion } from "@/components/QuizPanel";
+import { COUNTRIES, PARTS, TrainingVideo, VISA_TYPES } from "@/lib/types";
 
 function getDriveFileId(raw: string) {
   const match =
@@ -24,12 +23,108 @@ function driveEmbedUrl(raw: string) {
   return raw;
 }
 
-function driveThumbnailUrl(raw: string) {
-  const id = getDriveFileId(raw);
+function getYouTubeId(raw: string) {
+  const match = raw.match(
+    /(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/
+  );
 
-  if (!id) return "";
+  return match?.[1] ?? null;
+}
 
-  return `https://drive.google.com/thumbnail?id=${id}&sz=w1200`;
+// Google's uc?export=view links and Drive share links no longer render in an
+// <img>, so every Drive id is tried through the image hosts in turn.
+function thumbnailSources(thumbnailUrl: string, videoUrl: string) {
+  const sources: string[] = [];
+
+  const add = (url: string | null | undefined) => {
+    if (url && !sources.includes(url)) sources.push(url);
+  };
+
+  const thumb = thumbnailUrl?.trim();
+  const thumbId = thumb ? getDriveFileId(thumb) : null;
+
+  if (thumbId) {
+    add(`https://lh3.googleusercontent.com/d/${thumbId}=w1200`);
+    add(`https://drive.google.com/thumbnail?id=${thumbId}&sz=w1200`);
+    add(`https://drive.google.com/uc?export=view&id=${thumbId}`);
+  } else if (thumb) {
+    add(thumb);
+  }
+
+  const videoId = getDriveFileId(videoUrl);
+
+  if (videoId) {
+    add(`https://lh3.googleusercontent.com/d/${videoId}=w1200`);
+    add(`https://drive.google.com/thumbnail?id=${videoId}&sz=w1200`);
+  }
+
+  const youTubeId = getYouTubeId(videoUrl);
+
+  if (youTubeId) {
+    add(`https://img.youtube.com/vi/${youTubeId}/maxresdefault.jpg`);
+    add(`https://img.youtube.com/vi/${youTubeId}/hqdefault.jpg`);
+  }
+
+  return sources;
+}
+
+function ThumbImage({
+  sources,
+  className,
+}: {
+  sources: string[];
+  className?: string;
+}) {
+  const [index, setIndex] = useState(0);
+  const key = sources.join(" ");
+
+  useEffect(() => {
+    setIndex(0);
+  }, [key]);
+
+  const src = sources[index];
+
+  if (!src) return null;
+
+  return (
+    <img
+      src={src}
+      alt=""
+      className={className}
+      loading="lazy"
+      referrerPolicy="no-referrer"
+      onError={() => setIndex((current) => current + 1)}
+    />
+  );
+}
+
+const WATCHED_KEY = "globexa-watched-lessons";
+
+function readWatchedIds(): string[] {
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(WATCHED_KEY) ?? "[]");
+
+    return Array.isArray(parsed)
+      ? parsed.filter((id): id is string => typeof id === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function rememberWatchedId(id: string) {
+  try {
+    const next = [id, ...readWatchedIds().filter((item) => item !== id)].slice(
+      0,
+      60
+    );
+
+    window.localStorage.setItem(WATCHED_KEY, JSON.stringify(next));
+
+    return next;
+  } catch {
+    return [id];
+  }
 }
 
 export default function HomePage() {
@@ -38,12 +133,12 @@ export default function HomePage() {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<TrainingVideo | null>(null);
-  const [quizQuestions, setQuizQuestions] = useState<QuizQuestion[]>([]);
-  const [quizLoading, setQuizLoading] = useState(false);
-  const [quizError, setQuizError] = useState<string | null>(null);
   const watchRef = useRef<HTMLDivElement>(null);
   const [authChecked, setAuthChecked] = useState(false);
   const [welcomeDismissed, setWelcomeDismissed] = useState(false);
+  const [country, setCountry] = useState("all");
+  const [visaType, setVisaType] = useState("all");
+  const [watchedIds, setWatchedIds] = useState<string[]>([]);
 
   const loadVideos = useCallback(async () => {
     if (!supabase) return;
@@ -138,10 +233,18 @@ export default function HomePage() {
   }, [selected]);
 
   useEffect(() => {
-    setQuizQuestions([]);
-    setQuizError(null);
     watchRef.current?.scrollTo({ top: 0 });
   }, [selected?.id]);
+
+  useEffect(() => {
+    setWatchedIds(readWatchedIds());
+  }, []);
+
+  // Opening a lesson adds it to the watched list
+  function openVideo(video: TrainingVideo) {
+    setSelected(video);
+    setWatchedIds(rememberWatchedId(video.id));
+  }
 
   const upNext = useMemo(() => {
     if (!selected) return [];
@@ -154,46 +257,40 @@ export default function HomePage() {
     return [...samePart, ...others].slice(0, 8);
   }, [videos, selected]);
 
-  async function generateQuiz(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!selected) return;
+  // A country or visa filter searches the whole library, not just one part
+  const scopeFilter = country !== "all" || visaType !== "all";
+  const hasFilters = scopeFilter || search.trim() !== "";
+  const scopeLabel = scopeFilter
+    ? "All parts"
+    : PARTS[part - 1]?.label ?? `Part ${part}`;
 
-    const formData = new FormData(event.currentTarget);
-    formData.set("title", selected.title);
+  const filterSummary = [
+    country !== "all" ? country : null,
+    visaType !== "all" ? visaType : null,
+    search.trim() ? `“${search.trim()}”` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
-    setQuizLoading(true);
-    setQuizError(null);
-
-    try {
-      const res = await fetch("/api/quiz/generate", {
-        method: "POST",
-        body: formData,
-      });
-      const payload = await res.json();
-
-      if (!res.ok) throw new Error(payload?.error ?? "Quiz generation failed.");
-
-      setQuizQuestions(Array.isArray(payload.questions) ? payload.questions : []);
-    } catch (err) {
-      setQuizError(
-        err instanceof Error ? err.message : "Quiz generation failed."
-      );
-    } finally {
-      setQuizLoading(false);
-    }
+  function clearFilters() {
+    setCountry("all");
+    setVisaType("all");
+    setSearch("");
   }
 
   const visibleVideos = useMemo(
     () =>
       videos
-        .filter((v) => v.part_number === part)
+        .filter((v) => scopeFilter || v.part_number === part)
+        .filter((v) => country === "all" || v.country === country)
+        .filter((v) => visaType === "all" || v.visa_type === visaType)
         .filter((v) =>
           `${v.title} ${v.description ?? ""}`
             .toLowerCase()
             .includes(search.toLowerCase())
         )
         .slice(0, 15),
-    [videos, part, search]
+    [videos, part, search, country, visaType, scopeFilter]
   );
 
   const partCounts = useMemo(() => {
@@ -205,6 +302,14 @@ export default function HomePage() {
 
     return counts;
   }, [videos]);
+
+  const watchedVideos = useMemo(
+    () =>
+      watchedIds
+        .map((id) => videos.find((video) => video.id === id))
+        .filter((video): video is TrainingVideo => Boolean(video)),
+    [watchedIds, videos]
+  );
 
   return (
     <main className="shell">
@@ -288,7 +393,7 @@ export default function HomePage() {
             <p className="eyebrow">VIDEO COLLECTION</p>
             <h2>Browse training videos</h2>
             <p className="count-line">
-              {PARTS[part - 1]?.label} · {visibleVideos.length} lesson
+              {scopeLabel} · {visibleVideos.length} lesson
               {visibleVideos.length === 1 ? "" : "s"}
               {search ? ` matching “${search}”` : ""}
             </p>
@@ -324,8 +429,12 @@ export default function HomePage() {
               key={p.number}
               type="button"
               className="part-chip"
-              aria-pressed={part === p.number}
-              onClick={() => setPart(p.number)}
+              aria-pressed={!scopeFilter && part === p.number}
+              onClick={() => {
+                setPart(p.number);
+                setCountry("all");
+                setVisaType("all");
+              }}
             >
               <span className="sr-only">{p.label}</span>
               <span aria-hidden="true">
@@ -338,6 +447,64 @@ export default function HomePage() {
           ))}
         </div>
 
+        <div className="filter-rows">
+          <div className="filter-row" role="group" aria-label="Filter by country">
+            <span className="filter-label">Country</span>
+            <div className="filter-chips">
+              <button
+                type="button"
+                className="filter-chip"
+                aria-pressed={country === "all"}
+                onClick={() => setCountry("all")}
+              >
+                All
+              </button>
+              {COUNTRIES.map((name) => (
+                <button
+                  key={name}
+                  type="button"
+                  className="filter-chip"
+                  aria-pressed={country === name}
+                  onClick={() => setCountry(name)}
+                >
+                  {name}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div
+            className="filter-row"
+            role="group"
+            aria-label="Filter by visa type"
+          >
+            <span className="filter-label">Visa type</span>
+            <div className="filter-chips">
+              <button
+                type="button"
+                className="filter-chip"
+                aria-pressed={visaType === "all"}
+                onClick={() => setVisaType("all")}
+              >
+                All
+              </button>
+              {VISA_TYPES.map((name) => (
+                <button
+                  key={name}
+                  type="button"
+                  className="filter-chip"
+                  aria-pressed={visaType === name}
+                  onClick={() => setVisaType(name)}
+                >
+                  {name}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div className="library-body">
+          <div className="library-main">
         {loading ? (
           <div className="skeleton-grid" aria-hidden="true">
             {[0, 1, 2, 3, 4, 5].map((item) => (
@@ -353,50 +520,40 @@ export default function HomePage() {
         ) : visibleVideos.length === 0 ? (
           <div className="empty-card">
             <div className="empty-icon">▶</div>
-            <h3>{search ? "No matching videos" : "No videos added yet"}</h3>
+            <h3>{hasFilters ? "No matching videos" : "No videos added yet"}</h3>
             <p>
-              {search
-                ? `Nothing in ${PARTS[part - 1]?.label} matches your search.`
-                : `Training videos for ${PARTS[part - 1]?.label} will appear here.`}
+              {hasFilters
+                ? `No lesson ${scopeFilter ? "in the library" : `in ${scopeLabel}`} matches ${filterSummary}.`
+                : `Training videos for ${scopeLabel} will appear here.`}
             </p>
+            {hasFilters && (
+              <button
+                type="button"
+                className="empty-clear"
+                onClick={clearFilters}
+              >
+                Clear filters
+              </button>
+            )}
           </div>
         ) : (
           <div className="video-grid">
             {visibleVideos.map((video) => {
-              const thumbnail =
-                video.thumbnail_url?.trim() ||
-                driveThumbnailUrl(video.video_url);
-
               return (
                 <button
                   className="video-card"
                   key={video.id}
-                  onClick={() => setSelected(video)}
+                  onClick={() => openVideo(video)}
                   aria-label={`Play ${video.title}`}
                 >
                   <div className="thumb-wrap">
-                    {thumbnail && (
-                      <img
-                        src={thumbnail}
-                        alt=""
-                        className="thumb"
-                        loading="lazy"
-                        onError={(e) => {
-                          const img = e.currentTarget;
-                          const fallback = driveThumbnailUrl(video.video_url);
-
-                          if (
-                            fallback &&
-                            img.dataset.fallbackTried !== "true"
-                          ) {
-                            img.dataset.fallbackTried = "true";
-                            img.src = fallback;
-                          } else {
-                            img.style.display = "none";
-                          }
-                        }}
-                      />
-                    )}
+                    <ThumbImage
+                      sources={thumbnailSources(
+                        video.thumbnail_url,
+                        video.video_url
+                      )}
+                      className="thumb"
+                    />
                     <span className="play" aria-hidden="true">▶</span>
                   </div>
 
@@ -405,7 +562,12 @@ export default function HomePage() {
                       <span className="part-badge">
                         {PARTS[part - 1]?.label}
                       </span>
-                      <span className="video-number">Lesson</span>
+                      {video.country && (
+                        <span className="video-number">{video.country}</span>
+                      )}
+                      {video.visa_type && (
+                        <span className="video-number">{video.visa_type}</span>
+                      )}
                     </div>
                     <h3>{video.title}</h3>
                     {video.description && <p>{video.description}</p>}
@@ -415,11 +577,56 @@ export default function HomePage() {
             })}
           </div>
         )}
+          </div>
+
+          <aside className="library-side" aria-label="Watched lessons">
+            <div className="side-head">
+              <h3>Watched videos</h3>
+              <span>{watchedVideos.length} seen</span>
+            </div>
+
+            {watchedVideos.length === 0 ? (
+              <p className="side-empty">
+                Lessons you open are listed here, so you can pick up where you
+                stopped.
+              </p>
+            ) : (
+              <div className="watched-list">
+                {watchedVideos.map((video) => {
+                  return (
+                    <button
+                      key={video.id}
+                      type="button"
+                      className="watched-item"
+                      onClick={() => openVideo(video)}
+                    >
+                      <span className="watched-thumb">
+                        <ThumbImage
+                          sources={thumbnailSources(
+                            video.thumbnail_url,
+                            video.video_url
+                          )}
+                        />
+                      </span>
+                      <span className="watched-text">
+                        <strong>{video.title}</strong>
+                        <small>
+                          {PARTS.find((p) => p.number === video.part_number)
+                            ?.label ?? `Part ${video.part_number}`}
+                        </small>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </aside>
+        </div>
 
         <div className="pagination-note">
           <span>Showing up to 15 videos</span>
           <span className="dot" aria-hidden="true">·</span>
-          <span>{PARTS[part - 1]?.label}</span>
+          <span>{scopeLabel}</span>
           <span className="dot" aria-hidden="true">·</span>
           <span>Auto-refresh every 15 seconds</span>
         </div>
@@ -486,44 +693,6 @@ export default function HomePage() {
                     {new Date(selected.created_at).toLocaleDateString()}
                   </p>
                 </div>
-
-                <section className="quiz-block">
-                  <div className="quiz-block-head">
-                    <h3>Lesson quiz</h3>
-                    <p>Generate multiple-choice questions from the lesson video.</p>
-                  </div>
-
-                  {quizQuestions.length ? (
-                    <QuizPanel
-                      videoId={selected.id}
-                      questions={quizQuestions}
-                      variant="below"
-                    />
-                  ) : (
-                    <form className="quiz-generate" onSubmit={generateQuiz}>
-                      <label>
-                        <span>Video file</span>
-                        <input type="file" name="video" accept="video/*" required />
-                      </label>
-                      <label>
-                        <span>Questions</span>
-                        <select name="count" defaultValue="5">
-                          <option value="3">3</option>
-                          <option value="5">5</option>
-                          <option value="10">10</option>
-                        </select>
-                      </label>
-                      <button
-                        type="submit"
-                        className="primary-btn"
-                        disabled={quizLoading}
-                      >
-                        {quizLoading ? "Generating…" : "Generate quiz"}
-                      </button>
-                      {quizError && <p className="form-error">{quizError}</p>}
-                    </form>
-                  )}
-                </section>
               </div>
 
               <aside className="watch-side">
@@ -534,21 +703,20 @@ export default function HomePage() {
 
                 <div className="up-next">
                   {upNext.map((video) => {
-                    const thumbnail =
-                      video.thumbnail_url?.trim() ||
-                      driveThumbnailUrl(video.video_url);
-
                     return (
                       <button
                         key={video.id}
                         type="button"
                         className="up-next-item"
-                        onClick={() => setSelected(video)}
+                        onClick={() => openVideo(video)}
                       >
                         <span className="up-next-thumb">
-                          {thumbnail && (
-                            <img src={thumbnail} alt="" loading="lazy" />
-                          )}
+                          <ThumbImage
+                            sources={thumbnailSources(
+                              video.thumbnail_url,
+                              video.video_url
+                            )}
+                          />
                         </span>
                         <span className="up-next-text">
                           <strong>{video.title}</strong>
