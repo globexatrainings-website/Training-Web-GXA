@@ -1,7 +1,6 @@
-
 "use client";
 
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { supabase, supabaseConfigured } from "@/lib/supabase";
 import { PARTS, TrainingVideo } from "@/lib/types";
@@ -235,6 +234,11 @@ export default function AdminPage() {
     setVideos([]);
   }
 
+  const partsInUse = useMemo(
+    () => new Set(videos.map((v) => v.part_number)).size,
+    [videos]
+  );
+
   // Supabase configuration check
   if (!supabaseConfigured) {
     return (
@@ -273,17 +277,12 @@ export default function AdminPage() {
         <form className="login-card" onSubmit={signIn}>
 
           {/* Globexa Short Logo */}
-          <img
-            src="/Globexa_logo%20-%20Copy%20-%20Copy.png"
-            alt="Globexa Logo"
-            style={{
-              width: "75px",
-              height: "75px",
-              objectFit: "contain",
-              display: "block",
-              marginBottom: "20px"
-            }}
-          />
+          <div className="login-brand">
+            <img
+              src="/Globexa_logo%20-%20Copy%20-%20Copy.png"
+              alt="Globexa Logo"
+            />
+          </div>
 
           <p className="eyebrow">
             PORTAL MANAGEMENT
@@ -301,6 +300,8 @@ export default function AdminPage() {
               type="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
+              placeholder="admin@example.com"
+              autoComplete="username"
               required
             />
           </label>
@@ -311,6 +312,8 @@ export default function AdminPage() {
               type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
+              placeholder="Enter your password"
+              autoComplete="current-password"
               required
             />
           </label>
@@ -339,25 +342,29 @@ export default function AdminPage() {
       <main className="admin-shell">
 
         <div className="notice">
-          <h2>Administrator access required</h2>
+          <div>
+            <h2>Administrator access required</h2>
 
-          <p>
-            Your account is registered as a trainee.
-            You can watch training videos, but you cannot
-            add, edit or delete videos.
-          </p>
+            <p>
+              Your account is registered as a trainee.
+              You can watch training videos, but you cannot
+              add, edit or delete videos.
+            </p>
+          </div>
         </div>
 
-        <Link href="/" className="back-link">
-          ← Return to training library
-        </Link>
+        <div className="form-actions">
+          <Link href="/" className="primary-btn">
+            Return to training library
+          </Link>
 
-        <button
-          className="secondary-btn"
-          onClick={signOut}
-        >
-          Sign out
-        </button>
+          <button
+            className="secondary-btn"
+            onClick={signOut}
+          >
+            Sign out
+          </button>
+        </div>
 
       </main>
     );
@@ -367,44 +374,51 @@ export default function AdminPage() {
   return (
     <main className="admin-shell">
 
-      <header className="admin-header">
-
-        <div>
-
-          {/* Globexa Long Logo */}
+      <header className="admin-bar">
+        <div className="admin-bar-left">
           <img
             src="/Globexa_logo.jpg"
-            alt="Globexa Logo"
-            style={{
-              height: "48px",
-              width: "auto",
-              maxWidth: "200px",
-              objectFit: "contain",
-              display: "block",
-              marginBottom: "15px"
-            }}
+            alt="Globexa Immigration"
+            className="admin-logo"
           />
+          <span className="brand-divider"></span>
+          <span className="brand-text">MANAGEMENT</span>
+        </div>
 
-          <Link href="/" className="back-link">
-            ← View portal
+        <div className="admin-bar-actions">
+          <Link href="/" className="ghost-link">
+            View portal
           </Link>
 
-          <h1>Manage training videos</h1>
+          <button
+            className="secondary-btn"
+            onClick={signOut}
+          >
+            Sign out
+          </button>
+        </div>
+      </header>
 
+      <section className="admin-header">
+        <div>
+          <p className="eyebrow">PORTAL MANAGEMENT</p>
+          <h1>Manage training videos</h1>
           <p className="muted">
             Add a Google Drive video link and its thumbnail.
           </p>
-
         </div>
 
-        <button
-          className="secondary-btn"
-          onClick={signOut}
-        >
-          Sign out
-        </button>
-
-      </header>
+        <div className="admin-stats">
+          <div className="mini-stat">
+            <strong>{videos.length}</strong>
+            <span>Videos</span>
+          </div>
+          <div className="mini-stat">
+            <strong>{partsInUse}</strong>
+            <span>Parts in use</span>
+          </div>
+        </div>
+      </section>
 
       {/* Add or Edit Video Form */}
       <form className="editor-card" onSubmit={saveVideo}>
@@ -412,6 +426,11 @@ export default function AdminPage() {
         <h2>
           {editing ? "Edit video" : "Add a training video"}
         </h2>
+
+        <p className="hint">
+          The selected part can contain up to 15 videos. Make sure the Drive
+          video and thumbnail are shared so trainees can view them.
+        </p>
 
         <div className="form-grid">
 
@@ -540,12 +559,6 @@ export default function AdminPage() {
           </p>
         )}
 
-        <p className="hint">
-          The selected part can contain up to 15 videos.
-          Make sure the Drive video and thumbnail are shared
-          so trainees can view them.
-        </p>
-
       </form>
 
       {/* Existing Videos */}
@@ -557,9 +570,12 @@ export default function AdminPage() {
         </div>
 
         {videos.length === 0 ? (
-          <p className="muted">
-            No videos have been added yet.
-          </p>
+          <div className="admin-empty">
+            <p className="muted">
+              No videos have been added yet. Use the form above to add the
+              first lesson.
+            </p>
+          </div>
         ) : (
           videos.map((v) => (
 
@@ -569,29 +585,35 @@ export default function AdminPage() {
               <img
                 src={v.thumbnail_url}
                 alt=""
+                className="admin-thumb"
               />
 
               <div className="admin-video-text">
                 <strong>{v.title}</strong>
 
-                <span>
-                  {PARTS[v.part_number - 1]?.label}
-                </span>
+                <p>
+                  <span className="part-badge">
+                    {PARTS[v.part_number - 1]?.label}
+                  </span>
+                  {v.description || "No description"}
+                </p>
               </div>
 
-              <button
-                className="text-btn"
-                onClick={() => editVideo(v)}
-              >
-                Edit
-              </button>
+              <div className="row-actions">
+                <button
+                  className="text-btn"
+                  onClick={() => editVideo(v)}
+                >
+                  Edit
+                </button>
 
-              <button
-                className="text-btn danger"
-                onClick={() => deleteVideo(v.id)}
-              >
-                Delete
-              </button>
+                <button
+                  className="text-btn danger"
+                  onClick={() => deleteVideo(v.id)}
+                >
+                  Delete
+                </button>
+              </div>
 
             </div>
 
