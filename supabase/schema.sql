@@ -38,6 +38,42 @@ on public.training_videos for delete
 to authenticated
 using (true);
 
+-- Quiz results recorded by trainees from the lesson quiz panel.
+create table if not exists public.quiz_results (
+  id uuid primary key default gen_random_uuid(),
+  video_id uuid not null references public.training_videos(id) on delete cascade,
+  user_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  trainee_name text not null,
+  score integer not null check (score >= 0),
+  total_questions integer not null check (total_questions > 0),
+  answers jsonb not null default '{}'::jsonb,
+  created_at timestamptz not null default now()
+);
+
+-- Heals tables created before user_id existed.
+alter table public.quiz_results
+  add column if not exists user_id uuid default auth.uid() references auth.users(id) on delete cascade;
+
+create index if not exists quiz_results_video_id_idx on public.quiz_results (video_id);
+
+alter table public.quiz_results enable row level security;
+
+-- Trainees may only record a result under their own account.
+drop policy if exists "Signed-in trainees can record quiz results" on public.quiz_results;
+create policy "Signed-in trainees can record quiz results"
+on public.quiz_results for insert
+to authenticated
+with check (user_id = auth.uid());
+
+-- Trainees may only read their own results. Admins read them with the service role.
+drop policy if exists "Trainees can view their own quiz results" on public.quiz_results;
+create policy "Trainees can view their own quiz results"
+on public.quiz_results for select
+to authenticated
+using (user_id = auth.uid());
+
+grant select, insert on public.quiz_results to authenticated;
+
 -- IMPORTANT:
 -- In Supabase Authentication settings, disable public sign-ups.
 -- Create your admin user manually in Authentication > Users.
