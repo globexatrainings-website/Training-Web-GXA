@@ -15,14 +15,18 @@ export interface QuizQuestion {
 interface QuizPanelProps {
   videoId: string;
   questions: QuizQuestion[];
-  variant: "sidebar" | "below";
+  variant?: "sidebar" | "below";
   onJumpToSecond?: (seconds: number) => void;
+}
+
+function formatTime(seconds: number) {
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
 export function QuizPanel({
   videoId,
   questions,
-  variant,
+  variant = "below",
   onJumpToSecond,
 }: QuizPanelProps) {
   const [traineeName, setTraineeName] = useState("");
@@ -30,14 +34,6 @@ export function QuizPanel({
   const [submitted, setSubmitted] = useState(false);
   const [saving, setSaving] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
-
-  if (!questions.length) {
-    return (
-      <div className="rounded-xl border p-4 text-sm text-gray-500">
-        No quiz generated for this video yet.
-      </div>
-    );
-  }
 
   const score = questions.reduce(
     (acc, q) => (selectedAnswers[q.id] === q.correctIndex ? acc + 1 : acc),
@@ -51,16 +47,15 @@ export function QuizPanel({
       return;
     }
 
-    const client = supabase;
-    if (!client) {
-      setStatusMessage("Supabase client is not configured.");
+    if (!supabase) {
+      setStatusMessage("Quiz saving is unavailable (Supabase not configured).");
       return;
     }
 
     setSaving(true);
     setStatusMessage(null);
 
-    const { error } = await client.from("quiz_results").insert({
+    const { error } = await supabase.from("quiz_results").insert({
       video_id: videoId,
       trainee_name: traineeName.trim(),
       score,
@@ -80,49 +75,51 @@ export function QuizPanel({
   return (
     <form
       onSubmit={handleSubmit}
-      className={`rounded-xl border bg-white p-4 shadow-sm ${
-        variant === "sidebar" ? "max-h-[75vh] overflow-y-auto" : "mt-4"
-      }`}
+      className={`quiz-panel${variant === "sidebar" ? " is-sidebar" : ""}`}
     >
-      <div className="mb-3 flex items-center justify-between">
-        <h3 className="font-semibold text-base">
-          {variant === "sidebar" ? "Live Sidebar Quiz" : "Video Assessment Quiz"}
-        </h3>
-        <span className="text-xs text-gray-500">{questions.length} Questions</span>
+      <div className="quiz-head">
+        <h3>{variant === "sidebar" ? "Live sidebar quiz" : "Video assessment quiz"}</h3>
+        <span className="quiz-count">{questions.length} questions</span>
       </div>
 
-      <input
-        type="text"
-        placeholder="Your name (required to record score)"
-        value={traineeName}
-        onChange={(e) => setTraineeName(e.target.value)}
-        className="mb-4 w-full rounded-lg border px-3 py-2 text-sm"
-      />
+      <label className="quiz-name">
+        <span className="sr-only">Your name</span>
+        <input
+          type="text"
+          placeholder="Your name (required to record score)"
+          value={traineeName}
+          onChange={(e) => setTraineeName(e.target.value)}
+        />
+      </label>
 
-      <div className="space-y-4">
+      <ol className="quiz-list">
         {questions.map((q, idx) => (
-          <div key={q.id} className="rounded-lg border p-3">
-            <div className="mb-2 flex items-start justify-between gap-2">
-              <p className="text-sm font-medium">
+          <li key={q.id} className="quiz-question">
+            <div className="quiz-question-head">
+              <p>
                 {idx + 1}. {q.question}
               </p>
-              {typeof q.timestampSec === "number" && onJumpToSecond && (
-                <button
-                  type="button"
-                  onClick={() => onJumpToSecond(q.timestampSec!)}
-                  className="shrink-0 rounded bg-gray-100 px-2 py-0.5 text-xs text-blue-600 hover:bg-gray-200"
-                >
-                  {Math.floor(q.timestampSec / 60)}:
-                  {String(q.timestampSec % 60).padStart(2, "0")}
-                </button>
-              )}
+              {typeof q.timestampSec === "number" &&
+                (onJumpToSecond ? (
+                  <button
+                    type="button"
+                    className="quiz-time"
+                    onClick={() => onJumpToSecond(q.timestampSec!)}
+                  >
+                    {formatTime(q.timestampSec)}
+                  </button>
+                ) : (
+                  <span className="quiz-time">{formatTime(q.timestampSec)}</span>
+                ))}
             </div>
 
-            <div className="space-y-1.5">
+            <div className="quiz-options">
               {q.options.map((opt, optIdx) => (
                 <label
                   key={optIdx}
-                  className="flex cursor-pointer items-center gap-2 text-sm"
+                  className={`quiz-option${
+                    selectedAnswers[q.id] === optIdx ? " is-selected" : ""
+                  }`}
                 >
                   <input
                     type="radio"
@@ -138,23 +135,17 @@ export function QuizPanel({
             </div>
 
             {submitted && q.explanation && (
-              <p className="mt-2 rounded bg-gray-50 p-2 text-xs text-gray-600">
-                {q.explanation}
-              </p>
+              <p className="quiz-explanation">{q.explanation}</p>
             )}
-          </div>
+          </li>
         ))}
-      </div>
+      </ol>
 
-      <div className="mt-4 flex items-center justify-between gap-3">
-        <button
-          type="submit"
-          disabled={saving}
-          className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
-        >
-          {saving ? "Saving..." : "Submit & Record Result"}
+      <div className="quiz-actions">
+        <button type="submit" className="primary-btn" disabled={saving}>
+          {saving ? "Saving…" : "Submit & record result"}
         </button>
-        {statusMessage && <span className="text-xs font-medium">{statusMessage}</span>}
+        {statusMessage && <span className="quiz-status">{statusMessage}</span>}
       </div>
     </form>
   );
