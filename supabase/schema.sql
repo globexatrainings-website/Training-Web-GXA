@@ -6,10 +6,18 @@ create table if not exists public.training_videos (
   title text not null,
   description text,
   part_number integer not null check (part_number between 1 and 10),
+  country text,
+  visa_type text,
   video_url text not null,
   thumbnail_url text not null,
   created_at timestamptz not null default now()
 );
+
+-- Country and visa type filter the trainee library. Tables created before these
+-- columns existed are repaired here.
+alter table public.training_videos
+  add column if not exists country text,
+  add column if not exists visa_type text;
 
 alter table public.training_videos enable row level security;
 
@@ -73,6 +81,42 @@ to authenticated
 using (user_id = auth.uid());
 
 grant select, insert on public.quiz_results to authenticated;
+
+-- Quiz questions built by the administrator when a lesson is added.
+create table if not exists public.lesson_quizzes (
+  video_id uuid primary key references public.training_videos(id) on delete cascade,
+  questions jsonb not null default '[]'::jsonb,
+  transcript text,
+  created_at timestamptz not null default now()
+);
+
+-- The transcript is kept so a quiz can be rebuilt without pasting it again.
+-- Tables created before this column existed are repaired here.
+alter table public.lesson_quizzes add column if not exists transcript text;
+
+alter table public.lesson_quizzes enable row level security;
+
+-- Signed-in trainees read the questions. Writes are limited to admins in trainee-auth-migration.sql.
+drop policy if exists "Signed-in trainees can view lesson quizzes" on public.lesson_quizzes;
+create policy "Signed-in trainees can view lesson quizzes"
+on public.lesson_quizzes for select
+to authenticated
+using (true);
+
+drop policy if exists "Authenticated users can save lesson quizzes" on public.lesson_quizzes;
+create policy "Authenticated users can save lesson quizzes"
+on public.lesson_quizzes for insert
+to authenticated
+with check (true);
+
+drop policy if exists "Authenticated users can update lesson quizzes" on public.lesson_quizzes;
+create policy "Authenticated users can update lesson quizzes"
+on public.lesson_quizzes for update
+to authenticated
+using (true)
+with check (true);
+
+grant select, insert, update on public.lesson_quizzes to authenticated;
 
 -- IMPORTANT:
 -- In Supabase Authentication settings, disable public sign-ups.
