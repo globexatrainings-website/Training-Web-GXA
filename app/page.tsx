@@ -1,10 +1,10 @@
-
 "use client";
 
-import { useEffect, useMemo, useState, useCallback } from "react";
+import { useEffect, useMemo, useState, useCallback, useRef } from "react";
 import Link from "next/link";
 import { supabase, supabaseConfigured } from "@/lib/supabase";
 import { PARTS, TrainingVideo } from "@/lib/types";
+import { QuizPanel, type QuizQuestion } from "@/components/QuizPanel";
 
 function getDriveFileId(raw: string) {
   const match =
@@ -38,7 +38,12 @@ export default function HomePage() {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<TrainingVideo | null>(null);
+  const [quizQuestions, setQuizQuestions] = useState<QuizQuestion[]>([]);
+  const [quizLoading, setQuizLoading] = useState(false);
+  const [quizError, setQuizError] = useState<string | null>(null);
+  const watchRef = useRef<HTMLDivElement>(null);
   const [authChecked, setAuthChecked] = useState(false);
+  const [welcomeDismissed, setWelcomeDismissed] = useState(false);
 
   const loadVideos = useCallback(async () => {
     if (!supabase) return;
@@ -115,6 +120,69 @@ export default function HomePage() {
     };
   }, [loadVideos]);
 
+  useEffect(() => {
+    if (!selected) return;
+
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setSelected(null);
+    };
+
+    document.addEventListener("keydown", handleKey);
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    return () => {
+      document.removeEventListener("keydown", handleKey);
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [selected]);
+
+  useEffect(() => {
+    setQuizQuestions([]);
+    setQuizError(null);
+    watchRef.current?.scrollTo({ top: 0 });
+  }, [selected?.id]);
+
+  const upNext = useMemo(() => {
+    if (!selected) return [];
+
+    const samePart = videos.filter(
+      (v) => v.part_number === selected.part_number && v.id !== selected.id
+    );
+    const others = videos.filter((v) => v.part_number !== selected.part_number);
+
+    return [...samePart, ...others].slice(0, 8);
+  }, [videos, selected]);
+
+  async function generateQuiz(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selected) return;
+
+    const formData = new FormData(event.currentTarget);
+    formData.set("title", selected.title);
+
+    setQuizLoading(true);
+    setQuizError(null);
+
+    try {
+      const res = await fetch("/api/quiz/generate", {
+        method: "POST",
+        body: formData,
+      });
+      const payload = await res.json();
+
+      if (!res.ok) throw new Error(payload?.error ?? "Quiz generation failed.");
+
+      setQuizQuestions(Array.isArray(payload.questions) ? payload.questions : []);
+    } catch (err) {
+      setQuizError(
+        err instanceof Error ? err.message : "Quiz generation failed."
+      );
+    } finally {
+      setQuizLoading(false);
+    }
+  }
+
   const visibleVideos = useMemo(
     () =>
       videos
@@ -127,6 +195,16 @@ export default function HomePage() {
         .slice(0, 15),
     [videos, part, search]
   );
+
+  const partCounts = useMemo(() => {
+    const counts = new Map<number, number>();
+
+    for (const video of videos) {
+      counts.set(video.part_number, (counts.get(video.part_number) ?? 0) + 1);
+    }
+
+    return counts;
+  }, [videos]);
 
   return (
     <main className="shell">
@@ -165,6 +243,21 @@ export default function HomePage() {
         <p className="hero-copy">
           Select a training part and watch the lessons at your own pace.
         </p>
+
+        <div className="hero-stats">
+          <div className="hero-stat">
+            <strong>{loading ? "—" : videos.length}</strong>
+            <span>Lessons published</span>
+          </div>
+          <div className="hero-stat">
+            <strong>{loading ? "—" : partCounts.size}</strong>
+            <span>Parts in the library</span>
+          </div>
+          <div className="hero-stat">
+            <strong>15</strong>
+            <span>Lessons per part</span>
+          </div>
+        </div>
       </section>
 
       {!supabaseConfigured && (
@@ -174,9 +267,18 @@ export default function HomePage() {
         </div>
       )}
 
-      {authChecked && (
+      {authChecked && !welcomeDismissed && (
         <div className="notice">
-          Signed in successfully. Your training access is active.
+          <span className="notice-icon" aria-hidden="true">✓</span>
+          <p>Signed in successfully. Your training access is active.</p>
+          <button
+            type="button"
+            className="notice-close"
+            onClick={() => setWelcomeDismissed(true)}
+            aria-label="Dismiss message"
+          >
+            ×
+          </button>
         </div>
       )}
 
@@ -185,42 +287,77 @@ export default function HomePage() {
           <div>
             <p className="eyebrow">VIDEO COLLECTION</p>
             <h2>Browse training videos</h2>
+            <p className="count-line">
+              {PARTS[part - 1]?.label} · {visibleVideos.length} lesson
+              {visibleVideos.length === 1 ? "" : "s"}
+              {search ? ` matching “${search}”` : ""}
+            </p>
           </div>
 
           <div className="controls">
-            <label className="sr-only" htmlFor="part">
-              Select training part
-            </label>
-
-            <select
-              id="part"
-              value={part}
-              onChange={(e) => setPart(Number(e.target.value))}
-            >
-              {PARTS.map((p) => (
-                <option key={p.number} value={p.number}>
-                  {p.label}
-                </option>
-              ))}
-            </select>
-
-            <input
-              aria-label="Search videos"
-              placeholder="Search this part..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
+            <div className="search-field">
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                aria-hidden="true"
+              >
+                <circle cx="11" cy="11" r="7" />
+                <path d="m20 20-3.5-3.5" />
+              </svg>
+              <input
+                type="search"
+                aria-label="Search videos"
+                placeholder="Search this part..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
           </div>
         </div>
 
+        <div className="part-rail" role="group" aria-label="Training parts">
+          {PARTS.map((p) => (
+            <button
+              key={p.number}
+              type="button"
+              className="part-chip"
+              aria-pressed={part === p.number}
+              onClick={() => setPart(p.number)}
+            >
+              <span className="sr-only">{p.label}</span>
+              <span aria-hidden="true">
+                {p.start}–{p.end}
+              </span>
+              <span className="part-chip-count" aria-hidden="true">
+                {partCounts.get(p.number) ?? 0}
+              </span>
+            </button>
+          ))}
+        </div>
+
         {loading ? (
-          <p className="empty">Loading videos...</p>
+          <div className="skeleton-grid" aria-hidden="true">
+            {[0, 1, 2, 3, 4, 5].map((item) => (
+              <div className="skeleton-card" key={item}>
+                <div className="skeleton-thumb"></div>
+                <div className="skeleton-body">
+                  <div className="skeleton-line short"></div>
+                  <div className="skeleton-line mid"></div>
+                </div>
+              </div>
+            ))}
+          </div>
         ) : visibleVideos.length === 0 ? (
           <div className="empty-card">
             <div className="empty-icon">▶</div>
-            <h3>No videos added yet</h3>
+            <h3>{search ? "No matching videos" : "No videos added yet"}</h3>
             <p>
-              Training videos for {PARTS[part - 1]?.label} will appear here.
+              {search
+                ? `Nothing in ${PARTS[part - 1]?.label} matches your search.`
+                : `Training videos for ${PARTS[part - 1]?.label} will appear here.`}
             </p>
           </div>
         ) : (
@@ -235,12 +372,13 @@ export default function HomePage() {
                   className="video-card"
                   key={video.id}
                   onClick={() => setSelected(video)}
+                  aria-label={`Play ${video.title}`}
                 >
                   <div className="thumb-wrap">
                     {thumbnail && (
                       <img
                         src={thumbnail}
-                        alt={video.title}
+                        alt=""
                         className="thumb"
                         loading="lazy"
                         onError={(e) => {
@@ -259,13 +397,16 @@ export default function HomePage() {
                         }}
                       />
                     )}
-                    <span className="play">▶</span>
+                    <span className="play" aria-hidden="true">▶</span>
                   </div>
 
                   <div className="video-info">
-                    <span className="video-number">
-                      VIDEO {video.id.slice(0, 4).toUpperCase()}
-                    </span>
+                    <div className="video-tags">
+                      <span className="part-badge">
+                        {PARTS[part - 1]?.label}
+                      </span>
+                      <span className="video-number">Lesson</span>
+                    </div>
                     <h3>{video.title}</h3>
                     {video.description && <p>{video.description}</p>}
                   </div>
@@ -276,25 +417,35 @@ export default function HomePage() {
         )}
 
         <div className="pagination-note">
-          Showing up to 15 videos · {PARTS[part - 1]?.label}
-          {" · Auto-refresh every 15 seconds"}
+          <span>Showing up to 15 videos</span>
+          <span className="dot" aria-hidden="true">·</span>
+          <span>{PARTS[part - 1]?.label}</span>
+          <span className="dot" aria-hidden="true">·</span>
+          <span>Auto-refresh every 15 seconds</span>
         </div>
       </section>
 
       <footer className="footer">
-        Globexa Immigration · Training Portal
+        <span>
+          <strong>Globexa Immigration</strong> · Training Portal
+        </span>
+        <span>Confidential learning material for registered trainees</span>
       </footer>
 
       {selected && (
         <div
           className="modal-backdrop"
           onClick={() => setSelected(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label={selected.title}
         >
           <div
             className="player-modal"
             onClick={(e) => e.stopPropagation()}
+            ref={watchRef}
           >
-            <div className="player-head">
+            <div className="watch-bar">
               <div>
                 <span className="eyebrow">NOW PLAYING</span>
                 <h2>{selected.title}</h2>
@@ -309,21 +460,109 @@ export default function HomePage() {
               </button>
             </div>
 
-            <div className="player-frame">
-              <iframe
-                src={driveEmbedUrl(selected.video_url)}
-                title={selected.title}
-                allow="autoplay; fullscreen; picture-in-picture"
-                allowFullScreen
-                loading="eager"
-              />
-            </div>
+            <div className="watch">
+              <div className="watch-main">
+                <div className="player-frame">
+                  <iframe
+                    src={driveEmbedUrl(selected.video_url)}
+                    title={selected.title}
+                    allow="autoplay; fullscreen; picture-in-picture"
+                    allowFullScreen
+                    loading="eager"
+                  />
+                </div>
 
-            {selected.description && (
-              <p className="player-description">
-                {selected.description}
-              </p>
-            )}
+                <div className="watch-title">
+                  <div className="video-tags">
+                    <span className="part-badge">
+                      {PARTS.find((p) => p.number === selected.part_number)?.label ??
+                        `Part ${selected.part_number}`}
+                    </span>
+                    <span className="video-number">Lesson</span>
+                  </div>
+                  <h2>{selected.title}</h2>
+                  <p className="watch-meta">
+                    {selected.description ?? "Training lesson"} · Added{" "}
+                    {new Date(selected.created_at).toLocaleDateString()}
+                  </p>
+                </div>
+
+                <section className="quiz-block">
+                  <div className="quiz-block-head">
+                    <h3>Lesson quiz</h3>
+                    <p>Generate multiple-choice questions from the lesson video.</p>
+                  </div>
+
+                  {quizQuestions.length ? (
+                    <QuizPanel
+                      videoId={selected.id}
+                      questions={quizQuestions}
+                      variant="below"
+                    />
+                  ) : (
+                    <form className="quiz-generate" onSubmit={generateQuiz}>
+                      <label>
+                        <span>Video file</span>
+                        <input type="file" name="video" accept="video/*" required />
+                      </label>
+                      <label>
+                        <span>Questions</span>
+                        <select name="count" defaultValue="5">
+                          <option value="3">3</option>
+                          <option value="5">5</option>
+                          <option value="10">10</option>
+                        </select>
+                      </label>
+                      <button
+                        type="submit"
+                        className="primary-btn"
+                        disabled={quizLoading}
+                      >
+                        {quizLoading ? "Generating…" : "Generate quiz"}
+                      </button>
+                      {quizError && <p className="form-error">{quizError}</p>}
+                    </form>
+                  )}
+                </section>
+              </div>
+
+              <aside className="watch-side">
+                <div className="side-head">
+                  <h3>Up next</h3>
+                  <span>{upNext.length} lessons</span>
+                </div>
+
+                <div className="up-next">
+                  {upNext.map((video) => {
+                    const thumbnail =
+                      video.thumbnail_url?.trim() ||
+                      driveThumbnailUrl(video.video_url);
+
+                    return (
+                      <button
+                        key={video.id}
+                        type="button"
+                        className="up-next-item"
+                        onClick={() => setSelected(video)}
+                      >
+                        <span className="up-next-thumb">
+                          {thumbnail && (
+                            <img src={thumbnail} alt="" loading="lazy" />
+                          )}
+                        </span>
+                        <span className="up-next-text">
+                          <strong>{video.title}</strong>
+                          <small>
+                            {PARTS.find((p) => p.number === video.part_number)?.label ??
+                              `Part ${video.part_number}`}
+                          </small>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </aside>
+            </div>
           </div>
         </div>
       )}
