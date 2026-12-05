@@ -3,12 +3,14 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { supabase, supabaseConfigured } from "@/lib/supabase";
-import { PARTS, TrainingVideo } from "@/lib/types";
+import { COUNTRIES, PARTS, TrainingVideo, VISA_TYPES } from "@/lib/types";
 
 const blank = {
   title: "",
   description: "",
   part_number: 1,
+  country: "",
+  visa_type: "",
   video_url: "",
   thumbnail_url: ""
 };
@@ -25,6 +27,9 @@ export default function AdminPage() {
   const [editing, setEditing] = useState<string | null>(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
+  const [quizCounts, setQuizCounts] = useState<Record<string, number>>({});
+  const [quizBusyId, setQuizBusyId] = useState<string | null>(null);
+  const [transcript, setTranscript] = useState("");
 
   // Verify administrator permissions
   async function checkAdminAccess() {
@@ -65,6 +70,7 @@ export default function AdminPage() {
     setIsAdmin(true);
 
     await loadVideos();
+    await loadQuizzes();
 
     setCheckingAdmin(false);
     return true;
@@ -86,6 +92,30 @@ export default function AdminPage() {
     }
 
     setVideos((data ?? []) as TrainingVideo[]);
+  }
+
+  // Load which lessons already have a stored quiz
+  async function loadQuizzes() {
+    if (!supabase) return;
+
+    const { data, error } = await supabase
+      .from("lesson_quizzes")
+      .select("video_id, questions");
+
+    if (error) return;
+
+    const next: Record<string, number> = {};
+
+    for (const row of (data ?? []) as {
+      video_id: string;
+      questions: unknown;
+    }[]) {
+      next[row.video_id] = Array.isArray(row.questions)
+        ? row.questions.length
+        : 0;
+    }
+
+    setQuizCounts(next);
   }
 
   // Check permissions when page opens
@@ -149,18 +179,103 @@ export default function AdminPage() {
     setBusy(false);
   }
 
-  // Add or update video
+  // Generate a quiz for a lesson and store it for trainees
+  async function generateQuizFor(
+    video: Pick<
+      TrainingVideo,
+      "id" | "title" | "description" | "part_number"
+    >,
+    sourceText: string
+  ) {
+    if (!supabase || !isAdmin) return false;
+
+    const { data: sessionData } = await supabase.auth.getSession();
+    const token = sessionData.session?.access_token;
+
+    if (!token) {
+      setMessage("Your session expired. Sign in again to build quizzes.");
+      return false;
+    }
+
+    setQuizBusyId(video.id);
+    setMessage("Writing the quiz from the lesson transcript.");
+
+    try {
+      const body = new FormData();
+
+      body.set("title", video.title);
+      body.set("description", video.description ?? "");
+      body.set(
+        "part",
+        PARTS[video.part_number - 1]?.label ?? ""
+      );
+      body.set("transcript", sourceText);
+      body.set("access_token", token);
+
+      const res = await fetch("/api/quiz/for-video", {
+        method: "POST",
+        body
+      });
+
+      const payload = await res.json();
+
+      if (!res.ok) {
+        throw new Error(payload?.error ?? "Quiz generation failed.");
+      }
+
+      const questions = Array.isArray(payload.questions)
+        ? payload.questions
+        : [];
+
+      if (!questions.length) {
+        throw new Error("No questions were generated from this transcript.");
+      }
+
+      const { error } = await supabase
+        .from("lesson_quizzes")
+        .upsert(
+          { video_id: video.id, questions, transcript: sourceText },
+          { onConflict: "video_id" }
+        );
+
+      if (error) throw new Error(error.message);
+
+      await loadQuizzes();
+      setTranscript("");
+
+      setMessage(
+        `Quiz ready: ${questions.length} questions for “${video.title}”.`
+      );
+
+      return true;
+    } catch (err) {
+      setMessage(
+        err instanceof Error ? err.message : "Quiz generation failed."
+      );
+
+      return false;
+    } finally {
+      setQuizBusyId(null);
+    }
+  }
+
+  // Add or update video, then build its quiz automatically
   async function saveVideo(e: FormEvent) {
     e.preventDefault();
 
     if (!supabase || !isAdmin) return;
+
+    const wasEditing = Boolean(editing);
+    const existingQuiz = editing ? quizCounts[editing] ?? 0 : 0;
 
     setBusy(true);
     setMessage("");
 
     const payload = {
       ...form,
-      description: form.description || null
+      description: form.description || null,
+      country: form.country || null,
+      visa_type: form.visa_type || null
     };
 
     const result = editing
@@ -168,9 +283,13 @@ export default function AdminPage() {
           .from("training_videos")
           .update(payload)
           .eq("id", editing)
+          .select()
+          .single()
       : await supabase
           .from("training_videos")
-          .insert(payload);
+          .insert(payload)
+          .select()
+          .single();
 
     setBusy(false);
 
@@ -179,12 +298,63 @@ export default function AdminPage() {
       return;
     }
 
-    setMessage(editing ? "Video updated." : "Video added.");
+    const saved = result.data as TrainingVideo | null;
 
     setForm(blank);
     setEditing(null);
 
     await loadVideos();
+
+    if (wasEditing && existingQuiz > 0) {
+      setMessage("Video updated. Its existing quiz was kept.");
+      return;
+    }
+
+    if (!saved) {
+      setMessage("Video saved.");
+      return;
+    }
+
+    if (!transcript.trim()) {
+      setMessage(
+        "Video saved. Paste its transcript in the form, then use “Generate quiz” on the lesson below."
+      );
+      return;
+    }
+
+    const generated = await generateQuizFor(saved, transcript);
+
+    if (!generated) {
+      setMessage(
+        "Video saved, but the quiz could not be generated. Use “Generate quiz” on the lesson below to try again."
+      );
+    }
+  }
+
+  // Rebuild a quiz, reusing the transcript already saved with the lesson
+  async function rebuildQuiz(video: TrainingVideo) {
+    if (!supabase || !isAdmin) return;
+
+    let text = transcript.trim();
+
+    if (!text) {
+      const { data } = await supabase
+        .from("lesson_quizzes")
+        .select("transcript")
+        .eq("video_id", video.id)
+        .maybeSingle();
+
+      text = ((data?.transcript as string | null) ?? "").trim();
+
+      if (!text) {
+        setMessage(
+          `No transcript is saved for “${video.title}”. Paste its transcript in the form, then generate the quiz.`
+        );
+        return;
+      }
+    }
+
+    await generateQuizFor(video, text);
   }
 
   // Edit video
@@ -197,6 +367,8 @@ export default function AdminPage() {
       title: v.title,
       description: v.description ?? "",
       part_number: v.part_number,
+      country: v.country ?? "",
+      visa_type: v.visa_type ?? "",
       video_url: v.video_url,
       thumbnail_url: v.thumbnail_url
     });
@@ -473,6 +645,48 @@ export default function AdminPage() {
             </select>
           </label>
 
+          <label>
+            Country
+
+            <select
+              value={form.country}
+              onChange={(e) =>
+                setForm({
+                  ...form,
+                  country: e.target.value
+                })
+              }
+            >
+              <option value="">Not set</option>
+              {COUNTRIES.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label>
+            Visa type
+
+            <select
+              value={form.visa_type}
+              onChange={(e) =>
+                setForm({
+                  ...form,
+                  visa_type: e.target.value
+                })
+              }
+            >
+              <option value="">Not set</option>
+              {VISA_TYPES.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </label>
+
           <label className="wide">
             Google Drive video link
 
@@ -521,6 +735,24 @@ export default function AdminPage() {
               rows={2}
               placeholder="A short description for trainees"
             />
+          </label>
+
+          <label className="wide">
+            Lesson transcript
+
+            <textarea
+              value={transcript}
+              onChange={(e) => setTranscript(e.target.value)}
+              rows={7}
+              placeholder="Paste the transcript of this lesson"
+            />
+
+            <span className="hint">
+              Transcribe the video in your transcription platform and paste the
+              text here. It is saved with the lesson, so rebuilding a quiz later
+              does not need it again, and a 1-2 hour lesson generates in
+              seconds.
+            </span>
           </label>
 
         </div>
@@ -595,11 +827,30 @@ export default function AdminPage() {
                   <span className="part-badge">
                     {PARTS[v.part_number - 1]?.label}
                   </span>
+                  {quizCounts[v.id] ? (
+                    <span className="quiz-badge">
+                      {quizCounts[v.id]} quiz questions
+                    </span>
+                  ) : (
+                    <span className="quiz-badge is-missing">No quiz yet</span>
+                  )}
                   {v.description || "No description"}
                 </p>
               </div>
 
               <div className="row-actions">
+                <button
+                  className="text-btn"
+                  onClick={() => rebuildQuiz(v)}
+                  disabled={quizBusyId === v.id}
+                >
+                  {quizBusyId === v.id
+                    ? "Building quiz..."
+                    : quizCounts[v.id]
+                    ? "Rebuild quiz"
+                    : "Generate quiz"}
+                </button>
+
                 <button
                   className="text-btn"
                   onClick={() => editVideo(v)}
