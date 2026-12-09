@@ -5,6 +5,7 @@ export type TrainingVideo = {
   part_number: number;
   country: string | null;
   visa_type: string | null;
+  position: number | null;
   video_url: string;
   thumbnail_url: string;
   created_at: string;
@@ -26,7 +27,5 @@ export type VisaType = (typeof VISA_TYPES)[number];
 
 export const PARTS = Array.from({ length: 10 }, (_, index) => ({
   number: index + 1,
-  start: index * 15 + 1,
-  end: (index + 1) * 15,
-  label: `Part ${index * 15 + 1}–${(index + 1) * 15}`,
+  label: `Part ${index + 1}`
 }));
