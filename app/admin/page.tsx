@@ -2,13 +2,28 @@
 
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { ThumbImage } from "@/components/ThumbImage";
+import { PasswordField } from "@/components/PasswordField";
 import { supabase, supabaseConfigured } from "@/lib/supabase";
 import { COUNTRIES, PARTS, TrainingVideo, VISA_TYPES } from "@/lib/types";
+
+type TraineeAccount = {
+  id: string;
+  email: string | null;
+  last_sign_in_at: string | null;
+};
+
+type TraineeProgress = {
+  user_id: string;
+  watched: number;
+  last: string;
+};
 
 const blank = {
   title: "",
   description: "",
   part_number: 1,
+  position: "",
   country: "",
   visa_type: "",
   video_url: "",
@@ -30,6 +45,24 @@ export default function AdminPage() {
   const [quizCounts, setQuizCounts] = useState<Record<string, number>>({});
   const [quizBusyId, setQuizBusyId] = useState<string | null>(null);
   const [transcript, setTranscript] = useState("");
+  const [adminUserId, setAdminUserId] = useState<string | null>(null);
+
+  // Bulk tagging for the lessons added before the filters existed
+  const [bulkIds, setBulkIds] = useState<string[]>([]);
+  const [bulkCountry, setBulkCountry] = useState("");
+  const [bulkVisa, setBulkVisa] = useState("");
+  const [bulkBusy, setBulkBusy] = useState(false);
+
+  // Lesson opens, grouped per trainee account
+  const [progressSummary, setProgressSummary] = useState<TraineeProgress[]>([]);
+  const [progressReady, setProgressReady] = useState(true);
+
+  // Trainee accounts, driven through the server route
+  const [accounts, setAccounts] = useState<TraineeAccount[]>([]);
+  const [accountsConfigured, setAccountsConfigured] = useState(true);
+  const [accountsMessage, setAccountsMessage] = useState("");
+  const [accountEmail, setAccountEmail] = useState("");
+  const [accountBusy, setAccountBusy] = useState(false);
 
   // Verify administrator permissions
   async function checkAdminAccess() {
@@ -67,10 +100,13 @@ export default function AdminPage() {
       return false;
     }
 
+    setAdminUserId(userData.user.id);
+
     setIsAdmin(true);
 
     await loadVideos();
     await loadQuizzes();
+    await Promise.all([loadProgress(), loadAccounts()]);
 
     setCheckingAdmin(false);
     return true;
@@ -84,6 +120,7 @@ export default function AdminPage() {
       .from("training_videos")
       .select("*")
       .order("part_number")
+      .order("position", { ascending: true, nullsFirst: false })
       .order("created_at");
 
     if (error) {
@@ -265,6 +302,13 @@ export default function AdminPage() {
 
     if (!supabase || !isAdmin) return;
 
+    const position = form.position === "" ? null : Number(form.position);
+
+    if (position !== null && position < 1) {
+      setMessage("Position in part must be 1 or more, or left empty.");
+      return;
+    }
+
     const wasEditing = Boolean(editing);
     const existingQuiz = editing ? quizCounts[editing] ?? 0 : 0;
 
@@ -275,7 +319,8 @@ export default function AdminPage() {
       ...form,
       description: form.description || null,
       country: form.country || null,
-      visa_type: form.visa_type || null
+      visa_type: form.visa_type || null,
+      position
     };
 
     const result = editing
@@ -357,6 +402,233 @@ export default function AdminPage() {
     await generateQuizFor(video, text);
   }
 
+  // Bulk tagging: the country and visa filters only return a lesson once it
+  // carries both values.
+  function toggleBulk(id: string) {
+    setBulkIds((current) =>
+      current.includes(id)
+        ? current.filter((item) => item !== id)
+        : [...current, id]
+    );
+  }
+
+  async function applyBulkTags() {
+    if (!supabase || !isAdmin) return;
+
+    if (!bulkIds.length) {
+      setMessage("Tick at least one lesson to tag.");
+      return;
+    }
+
+    const payload: { country?: string; visa_type?: string } = {};
+
+    if (bulkCountry) payload.country = bulkCountry;
+    if (bulkVisa) payload.visa_type = bulkVisa;
+
+    if (!Object.keys(payload).length) {
+      setMessage("Choose a country or a visa type to apply.");
+      return;
+    }
+
+    setBulkBusy(true);
+    setMessage("");
+
+    const { error } = await supabase
+      .from("training_videos")
+      .update(payload)
+      .in("id", bulkIds);
+
+    setBulkBusy(false);
+
+    if (error) {
+      setMessage(error.message);
+      return;
+    }
+
+    setMessage(
+      `Tagged ${bulkIds.length} lesson${bulkIds.length === 1 ? "" : "s"}.`
+    );
+
+    setBulkIds([]);
+
+    await loadVideos();
+  }
+
+  // Completion view: one row per trainee account
+  async function loadProgress() {
+    if (!supabase) return;
+
+    const { data, error } = await supabase
+      .from("lesson_progress")
+      .select("user_id, watched_at")
+      .order("watched_at", { ascending: false });
+
+    if (error) {
+      setProgressReady(false);
+      setProgressSummary([]);
+      return;
+    }
+
+    const byTrainee = new Map<string, TraineeProgress>();
+
+    for (const row of (data ?? []) as { user_id: string; watched_at: string }[]) {
+      const current = byTrainee.get(row.user_id);
+
+      if (!current) {
+        byTrainee.set(row.user_id, {
+          user_id: row.user_id,
+          watched: 1,
+          last: row.watched_at
+        });
+
+        continue;
+      }
+
+      current.watched += 1;
+
+      if (row.watched_at > current.last) current.last = row.watched_at;
+    }
+
+    setProgressReady(true);
+    setProgressSummary(
+      [...byTrainee.values()].sort((a, b) => b.watched - a.watched)
+    );
+  }
+
+  function completion(watched: number) {
+    if (!videos.length) return 0;
+
+    return Math.round((Math.min(watched, videos.length) / videos.length) * 100);
+  }
+
+  function traineeLabel(userId: string) {
+    return (
+      accounts.find((account) => account.id === userId)?.email ??
+      `${userId.slice(0, 8)}…`
+    );
+  }
+
+  // Trainee accounts are handled by a server route that holds the service key.
+  async function callAccounts(
+    action: "list" | "invite" | "reset" | "revoke",
+    extra: Record<string, string> = {}
+  ) {
+    if (!supabase) throw new Error("Supabase is not configured.");
+
+    const { data } = await supabase.auth.getSession();
+    const token = data.session?.access_token;
+
+    if (!token) throw new Error("Your session expired. Sign in again.");
+
+    const res = await fetch("/api/admin/trainees", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`
+      },
+      body: JSON.stringify({ action, ...extra })
+    });
+
+    const payload = await res.json().catch(() => ({}));
+
+    if (!res.ok) {
+      throw Object.assign(new Error(payload?.error ?? "The request failed."), {
+        status: res.status
+      });
+    }
+
+    return payload as { accounts?: TraineeAccount[]; message?: string };
+  }
+
+  async function loadAccounts() {
+    if (!supabase) return;
+
+    try {
+      const payload = await callAccounts("list");
+
+      setAccounts(payload.accounts ?? []);
+      setAccountsConfigured(true);
+    } catch (err) {
+      const status = (err as { status?: number }).status;
+
+      setAccounts([]);
+      setAccountsConfigured(status !== 503);
+      setAccountsMessage(
+        err instanceof Error ? err.message : "Accounts could not be loaded."
+      );
+    }
+  }
+
+  async function inviteAccount(e: FormEvent) {
+    e.preventDefault();
+
+    if (!isAdmin) return;
+
+    setAccountBusy(true);
+    setAccountsMessage("");
+
+    try {
+      const payload = await callAccounts("invite", {
+        email: accountEmail.trim()
+      });
+
+      setAccountEmail("");
+      setAccountsMessage(
+        payload.message ?? `Invitation sent to ${accountEmail.trim()}.`
+      );
+
+      await loadAccounts();
+    } catch (err) {
+      setAccountsMessage(
+        err instanceof Error ? err.message : "The invitation was not sent."
+      );
+    } finally {
+      setAccountBusy(false);
+    }
+  }
+
+  async function sendReset(email: string) {
+    setAccountBusy(true);
+    setAccountsMessage("");
+
+    try {
+      const payload = await callAccounts("reset", { email });
+
+      setAccountsMessage(payload.message ?? `Reset email sent to ${email}.`);
+    } catch (err) {
+      setAccountsMessage(
+        err instanceof Error ? err.message : "The reset email was not sent."
+      );
+    } finally {
+      setAccountBusy(false);
+    }
+  }
+
+  async function revokeAccount(account: TraineeAccount) {
+    const label = account.email ?? account.id;
+
+    if (!window.confirm(`Remove access for ${label}? Their account is deleted.`)) {
+      return;
+    }
+
+    setAccountBusy(true);
+    setAccountsMessage("");
+
+    try {
+      await callAccounts("revoke", { userId: account.id });
+
+      setAccountsMessage(`${label} no longer has access.`);
+
+      await loadAccounts();
+    } catch (err) {
+      setAccountsMessage(
+        err instanceof Error ? err.message : "The account was not removed."
+      );
+    } finally {
+      setAccountBusy(false);
+    }
+  }
+
   // Edit video
   function editVideo(v: TrainingVideo) {
     if (!isAdmin) return;
@@ -367,6 +639,7 @@ export default function AdminPage() {
       title: v.title,
       description: v.description ?? "",
       part_number: v.part_number,
+      position: v.position?.toString() ?? "",
       country: v.country ?? "",
       visa_type: v.visa_type ?? "",
       video_url: v.video_url,
@@ -408,6 +681,11 @@ export default function AdminPage() {
 
   const partsInUse = useMemo(
     () => new Set(videos.map((v) => v.part_number)).size,
+    [videos]
+  );
+
+  const untaggedIds = useMemo(
+    () => videos.filter((v) => !v.country || !v.visa_type).map((v) => v.id),
     [videos]
   );
 
@@ -478,17 +756,11 @@ export default function AdminPage() {
             />
           </label>
 
-          <label>
-            Password
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="Enter your password"
-              autoComplete="current-password"
-              required
-            />
-          </label>
+          <PasswordField
+            id="admin-password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
 
           <button
             className="primary-btn"
@@ -600,8 +872,9 @@ export default function AdminPage() {
         </h2>
 
         <p className="hint">
-          The selected part can contain up to 15 videos. Make sure the Drive
-          video and thumbnail are shared so trainees can view them.
+          A part has no lesson limit. Its lessons show in part order, then by
+          position, then by upload date. Make sure the Drive video and thumbnail
+          are shared so trainees can view them.
         </p>
 
         <div className="form-grid">
@@ -685,6 +958,22 @@ export default function AdminPage() {
                 </option>
               ))}
             </select>
+          </label>
+
+          <label>
+            Position in part (optional)
+
+            <input
+              inputMode="numeric"
+              value={form.position}
+              onChange={(e) =>
+                setForm({
+                  ...form,
+                  position: e.target.value.replace(/\D/g, "")
+                })
+              }
+              placeholder="e.g. 3"
+            />
           </label>
 
           <label className="wide">
@@ -793,6 +1082,274 @@ export default function AdminPage() {
 
       </form>
 
+      {/* Bulk tagging for the existing library */}
+      <section className="editor-card">
+
+        <h2>Tag lessons in bulk</h2>
+
+        <p className="hint">
+          The country and visa filters only return a lesson once it carries
+          both values. Tick the lessons that belong together, choose the pair,
+          then apply it in one go. Lessons without a tag are preselected.
+        </p>
+
+        <div className="bulk-toolbar">
+          <div className="bulk-actions">
+            <button
+              type="button"
+              className="text-btn"
+              onClick={() => setBulkIds(untaggedIds)}
+            >
+              Select untagged ({untaggedIds.length})
+            </button>
+
+            <button
+              type="button"
+              className="text-btn"
+              onClick={() => setBulkIds(videos.map((v) => v.id))}
+            >
+              Select all ({videos.length})
+            </button>
+
+            <button
+              type="button"
+              className="text-btn"
+              onClick={() => setBulkIds([])}
+            >
+              Clear selection
+            </button>
+          </div>
+
+          <span className="bulk-count">{bulkIds.length} selected</span>
+        </div>
+
+        {videos.length === 0 ? (
+          <p className="muted">Add a lesson first.</p>
+        ) : (
+          <div className="bulk-list">
+            {videos.map((v) => (
+              <label className="bulk-item" key={v.id}>
+                <input
+                  type="checkbox"
+                  checked={bulkIds.includes(v.id)}
+                  onChange={() => toggleBulk(v.id)}
+                />
+
+                <span className="bulk-item-text">
+                  <strong>{v.title}</strong>
+                  <small>
+                    {PARTS.find((p) => p.number === v.part_number)?.label ??
+                      `Part ${v.part_number}`}
+                    {" · "}
+                    {v.country ?? "No country"}
+                    {" · "}
+                    {v.visa_type ?? "No visa type"}
+                  </small>
+                </span>
+              </label>
+            ))}
+          </div>
+        )}
+
+        <div className="form-grid bulk-selects">
+          <label>
+            Country
+
+            <select
+              value={bulkCountry}
+              onChange={(e) => setBulkCountry(e.target.value)}
+            >
+              <option value="">Leave unchanged</option>
+              {COUNTRIES.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label>
+            Visa type
+
+            <select
+              value={bulkVisa}
+              onChange={(e) => setBulkVisa(e.target.value)}
+            >
+              <option value="">Leave unchanged</option>
+              {VISA_TYPES.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+
+        <div className="form-actions">
+          <button
+            type="button"
+            className="primary-btn"
+            onClick={applyBulkTags}
+            disabled={bulkBusy || !bulkIds.length}
+          >
+            {bulkBusy
+              ? "Tagging..."
+              : `Apply to ${bulkIds.length} lesson${
+                  bulkIds.length === 1 ? "" : "s"
+                }`}
+          </button>
+        </div>
+
+      </section>
+
+      {/* Completion view per trainee account */}
+      <section className="admin-list progress-card">
+
+        <div className="list-title">
+          <h2>Trainee progress</h2>
+          <span>
+            {progressSummary.length} trainee
+            {progressSummary.length === 1 ? "" : "s"}
+          </span>
+        </div>
+
+        {!progressReady ? (
+          <div className="admin-empty">
+            <p className="muted">
+              Progress is not available yet. Run
+              supabase/progress-migration.sql in the Supabase SQL editor, then
+              reload this page.
+            </p>
+          </div>
+        ) : progressSummary.length === 0 ? (
+          <div className="admin-empty">
+            <p className="muted">
+              No lesson has been opened by a signed-in trainee yet.
+            </p>
+          </div>
+        ) : (
+          <div
+            className="progress-table"
+            role="table"
+            aria-label="Trainee progress"
+          >
+            <div className="progress-row progress-head" role="row">
+              <span role="columnheader">Trainee</span>
+              <span role="columnheader">Lessons</span>
+              <span role="columnheader">Library</span>
+              <span role="columnheader">Last activity</span>
+            </div>
+
+            {progressSummary.map((trainee) => (
+              <div className="progress-row" role="row" key={trainee.user_id}>
+                <span role="cell">{traineeLabel(trainee.user_id)}</span>
+                <span role="cell">
+                  {trainee.watched} / {videos.length}
+                </span>
+                <span role="cell">
+                  <span className="progress-bar" aria-hidden="true">
+                    <i style={{ width: `${completion(trainee.watched)}%` }}></i>
+                  </span>
+                  {completion(trainee.watched)}%
+                </span>
+                <span role="cell">
+                  {new Date(trainee.last).toLocaleDateString()}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+
+      </section>
+
+      {/* Trainee accounts */}
+      <section className="editor-card">
+
+        <h2>Trainee accounts</h2>
+
+        <p className="hint">
+          Send an invitation, send a password reset link, or remove access.
+          These actions use the Supabase service-role key on the server, never
+          in the browser.
+        </p>
+
+        {!accountsConfigured ? (
+          <div className="notice">
+            <p>
+              Account management is not configured. Add
+              SUPABASE_SERVICE_ROLE_KEY to the server environment, then reload
+              this page.
+            </p>
+          </div>
+        ) : (
+          <form className="form-grid" onSubmit={inviteAccount}>
+            <label className="wide">
+              Trainee email
+
+              <input
+                type="email"
+                value={accountEmail}
+                onChange={(e) => setAccountEmail(e.target.value)}
+                placeholder="trainee@example.com"
+                autoComplete="off"
+                required
+              />
+            </label>
+
+            <div className="form-actions wide">
+              <button className="primary-btn" disabled={accountBusy}>
+                {accountBusy ? "Working..." : "Send invitation"}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {accountsMessage && (
+          <p className="form-message">{accountsMessage}</p>
+        )}
+
+        {accountsConfigured && accounts.length > 0 && (
+          <div className="account-list">
+            {accounts.map((account) => (
+              <div className="account-row" key={account.id}>
+                <span className="account-email">
+                  <strong>{account.email ?? account.id}</strong>
+                  <small>
+                    {account.last_sign_in_at
+                      ? `Last signed in ${new Date(
+                          account.last_sign_in_at
+                        ).toLocaleDateString()}`
+                      : "Never signed in"}
+                    {account.id === adminUserId ? " · Administrator" : ""}
+                  </small>
+                </span>
+
+                <div className="row-actions">
+                  <button
+                    type="button"
+                    className="text-btn"
+                    disabled={accountBusy || !account.email}
+                    onClick={() => account.email && sendReset(account.email)}
+                  >
+                    Send reset link
+                  </button>
+
+                  <button
+                    type="button"
+                    className="text-btn danger"
+                    disabled={accountBusy || account.id === adminUserId}
+                    onClick={() => revokeAccount(account)}
+                  >
+                    Revoke
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+      </section>
+
       {/* Existing Videos */}
       <section className="admin-list">
 
@@ -813,10 +1370,9 @@ export default function AdminPage() {
 
             <div className="admin-video" key={v.id}>
 
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={v.thumbnail_url}
-                alt=""
+              <ThumbImage
+                thumbnailUrl={v.thumbnail_url}
+                videoUrl={v.video_url}
                 className="admin-thumb"
               />
 
