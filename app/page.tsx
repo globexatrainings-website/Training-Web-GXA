@@ -2,16 +2,9 @@
 
 import { useEffect, useMemo, useState, useCallback, useRef } from "react";
 import Link from "next/link";
+import { ThumbImage, getDriveFileId } from "@/components/ThumbImage";
 import { supabase, supabaseConfigured } from "@/lib/supabase";
 import { COUNTRIES, PARTS, TrainingVideo, VISA_TYPES } from "@/lib/types";
-
-function getDriveFileId(raw: string) {
-  const match =
-    raw.match(/\/file\/d\/([^/?]+)/) ||
-    raw.match(/[?&]id=([^&]+)/);
-
-  return match?.[1] ?? null;
-}
 
 function driveEmbedUrl(raw: string) {
   const id = getDriveFileId(raw);
@@ -21,81 +14,6 @@ function driveEmbedUrl(raw: string) {
   }
 
   return raw;
-}
-
-function getYouTubeId(raw: string) {
-  const match = raw.match(
-    /(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/
-  );
-
-  return match?.[1] ?? null;
-}
-
-// Google's uc?export=view links and Drive share links no longer render in an
-// <img>, so every Drive id is tried through the image hosts in turn.
-function thumbnailSources(thumbnailUrl: string, videoUrl: string) {
-  const sources: string[] = [];
-
-  const add = (url: string | null | undefined) => {
-    if (url && !sources.includes(url)) sources.push(url);
-  };
-
-  const thumb = thumbnailUrl?.trim();
-  const thumbId = thumb ? getDriveFileId(thumb) : null;
-
-  if (thumbId) {
-    add(`https://lh3.googleusercontent.com/d/${thumbId}=w1200`);
-    add(`https://drive.google.com/thumbnail?id=${thumbId}&sz=w1200`);
-    add(`https://drive.google.com/uc?export=view&id=${thumbId}`);
-  } else if (thumb) {
-    add(thumb);
-  }
-
-  const videoId = getDriveFileId(videoUrl);
-
-  if (videoId) {
-    add(`https://lh3.googleusercontent.com/d/${videoId}=w1200`);
-    add(`https://drive.google.com/thumbnail?id=${videoId}&sz=w1200`);
-  }
-
-  const youTubeId = getYouTubeId(videoUrl);
-
-  if (youTubeId) {
-    add(`https://img.youtube.com/vi/${youTubeId}/maxresdefault.jpg`);
-    add(`https://img.youtube.com/vi/${youTubeId}/hqdefault.jpg`);
-  }
-
-  return sources;
-}
-
-function ThumbImage({
-  sources,
-  className,
-}: {
-  sources: string[];
-  className?: string;
-}) {
-  const [index, setIndex] = useState(0);
-  const key = sources.join(" ");
-
-  useEffect(() => {
-    setIndex(0);
-  }, [key]);
-
-  const src = sources[index];
-
-  if (!src) return null;
-
-  return (
-    <img
-      src={src}
-      alt=""
-      className={className}
-      loading="lazy"
-      referrerPolicy="no-referrer"
-      onError={() => setIndex((current) => current + 1)}
-    />
-  );
 }
 
 const WATCHED_KEY = "globexa-watched-lessons";
@@ -127,6 +45,27 @@ function rememberWatchedId(id: string) {
   }
 }
 
+// Opening a lesson also records it against the signed-in account, so the
+// history follows the trainee to another browser. The local list keeps working
+// when the progress table has not been created yet.
+async function saveProgress(videoId: string) {
+  if (!supabase) return;
+
+  const { data } = await supabase.auth.getSession();
+  const user = data.session?.user;
+
+  if (!user) return;
+
+  const { error } = await supabase.from("lesson_progress").upsert(
+    { user_id: user.id, video_id: videoId, watched_at: new Date().toISOString() },
+    { onConflict: "user_id,video_id" }
+  );
+
+  if (error) {
+    console.warn("Lesson progress was not saved:", error.message);
+  }
+}
+
 export default function HomePage() {
   const [part, setPart] = useState(1);
   const [videos, setVideos] = useState<TrainingVideo[]>([]);
@@ -139,6 +78,9 @@ export default function HomePage() {
   const [country, setCountry] = useState("all");
   const [visaType, setVisaType] = useState("all");
   const [watchedIds, setWatchedIds] = useState<string[]>([]);
+  const [transcriptHits, setTranscriptHits] = useState<Record<string, string>>(
+    {}
+  );
 
   const loadVideos = useCallback(async () => {
     if (!supabase) return;
@@ -147,6 +89,7 @@ export default function HomePage() {
       .from("training_videos")
       .select("*")
       .order("part_number", { ascending: true })
+      .order("position", { ascending: true, nullsFirst: false })
       .order("created_at", { ascending: true });
 
     if (!error && data) {
@@ -185,19 +128,16 @@ export default function HomePage() {
 
     initialize();
 
-    const refreshInterval = window.setInterval(() => {
-      if (document.visibilityState === "visible") {
-        loadVideos();
-      }
-    }, 15000);
-
-    const handleVisibility = () => {
+    // Refresh when the reader comes back to the tab instead of polling the
+    // database every fifteen seconds while they read.
+    const refresh = () => {
       if (document.visibilityState === "visible") {
         loadVideos();
       }
     };
 
-    document.addEventListener("visibilitychange", handleVisibility);
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("focus", refresh);
 
     const { data: listener } = supabase.auth.onAuthStateChange(
       (_event, session) => {
@@ -209,8 +149,8 @@ export default function HomePage() {
 
     return () => {
       alive = false;
-      window.clearInterval(refreshInterval);
-      document.removeEventListener("visibilitychange", handleVisibility);
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("focus", refresh);
       listener.subscription.unsubscribe();
     };
   }, [loadVideos]);
@@ -237,13 +177,82 @@ export default function HomePage() {
   }, [selected?.id]);
 
   useEffect(() => {
-    setWatchedIds(readWatchedIds());
+    const local = readWatchedIds();
+
+    setWatchedIds(local);
+
+    if (!supabase) return;
+
+    let alive = true;
+
+    async function loadProgress() {
+      const { data, error } = await supabase!
+        .from("lesson_progress")
+        .select("video_id, watched_at")
+        .order("watched_at", { ascending: false });
+
+      if (!alive || error || !data) return;
+
+      const serverIds = (data as { video_id: string }[]).map(
+        (row) => row.video_id
+      );
+
+      setWatchedIds((current) => {
+        const merged = [...current];
+
+        for (const id of serverIds) {
+          if (!merged.includes(id)) merged.push(id);
+        }
+
+        return merged.slice(0, 60);
+      });
+    }
+
+    loadProgress();
+
+    return () => {
+      alive = false;
+    };
   }, []);
+
+  // Transcript search: the lesson text stays on the server, so only the
+  // matching excerpt is fetched, and only once the query is long enough to be
+  // worth a round trip.
+  useEffect(() => {
+    const term = search.trim();
+
+    if (!supabase || term.length < 3) {
+      setTranscriptHits({});
+      return;
+    }
+
+    let alive = true;
+
+    const timer = window.setTimeout(async () => {
+      const { data, error } = await supabase!.rpc("search_lessons", { q: term });
+
+      if (!alive || error || !data) return;
+
+      const next: Record<string, string> = {};
+
+      for (const row of data as { video_id: string; snippet: string | null }[]) {
+        if (row.snippet) next[row.video_id] = row.snippet;
+      }
+
+      setTranscriptHits(next);
+    }, 350);
+
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [search]);
 
   // Opening a lesson adds it to the watched list
   function openVideo(video: TrainingVideo) {
     setSelected(video);
     setWatchedIds(rememberWatchedId(video.id));
+    void saveProgress(video.id);
   }
 
   const upNext = useMemo(() => {
@@ -260,9 +269,7 @@ export default function HomePage() {
   // A country or visa filter searches the whole library, not just one part
   const scopeFilter = country !== "all" || visaType !== "all";
   const hasFilters = scopeFilter || search.trim() !== "";
-  const scopeLabel = scopeFilter
-    ? "All parts"
-    : PARTS[part - 1]?.label ?? `Part ${part}`;
+  const scopeLabel = scopeFilter ? "All parts" : `Part ${part}`;
 
   const filterSummary = [
     country !== "all" ? country : null,
@@ -284,13 +291,17 @@ export default function HomePage() {
         .filter((v) => scopeFilter || v.part_number === part)
         .filter((v) => country === "all" || v.country === country)
         .filter((v) => visaType === "all" || v.visa_type === visaType)
-        .filter((v) =>
-          `${v.title} ${v.description ?? ""}`
-            .toLowerCase()
-            .includes(search.toLowerCase())
-        )
-        .slice(0, 15),
-    [videos, part, search, country, visaType, scopeFilter]
+        .filter((v) => {
+          const term = search.trim().toLowerCase();
+
+          if (!term) return true;
+
+          return (
+            `${v.title} ${v.description ?? ""}`.toLowerCase().includes(term) ||
+            Boolean(transcriptHits[v.id])
+          );
+        }),
+    [videos, part, search, country, visaType, scopeFilter, transcriptHits]
   );
 
   const partCounts = useMemo(() => {
@@ -302,6 +313,8 @@ export default function HomePage() {
 
     return counts;
   }, [videos]);
+
+  const largestPart = Math.max(0, ...partCounts.values());
 
   const watchedVideos = useMemo(
     () =>
@@ -359,8 +372,8 @@ export default function HomePage() {
             <span>Parts in the library</span>
           </div>
           <div className="hero-stat">
-            <strong>15</strong>
-            <span>Lessons per part</span>
+            <strong>{loading ? "—" : largestPart}</strong>
+            <span>Lessons in largest part</span>
           </div>
         </div>
       </section>
@@ -415,7 +428,7 @@ export default function HomePage() {
               <input
                 type="search"
                 aria-label="Search videos"
-                placeholder="Search this part..."
+                placeholder="Search titles and transcripts"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
               />
@@ -437,9 +450,7 @@ export default function HomePage() {
               }}
             >
               <span className="sr-only">{p.label}</span>
-              <span aria-hidden="true">
-                {p.start}–{p.end}
-              </span>
+              <span aria-hidden="true">{p.number}</span>
               <span className="part-chip-count" aria-hidden="true">
                 {partCounts.get(p.number) ?? 0}
               </span>
@@ -548,10 +559,8 @@ export default function HomePage() {
                 >
                   <div className="thumb-wrap">
                     <ThumbImage
-                      sources={thumbnailSources(
-                        video.thumbnail_url,
-                        video.video_url
-                      )}
+                      thumbnailUrl={video.thumbnail_url}
+                      videoUrl={video.video_url}
                       className="thumb"
                     />
                     <span className="play" aria-hidden="true">▶</span>
@@ -560,7 +569,8 @@ export default function HomePage() {
                   <div className="video-info">
                     <div className="video-tags">
                       <span className="part-badge">
-                        {PARTS[part - 1]?.label}
+                        {PARTS.find((p) => p.number === video.part_number)
+                          ?.label ?? `Part ${video.part_number}`}
                       </span>
                       {video.country && (
                         <span className="video-number">{video.country}</span>
@@ -571,6 +581,11 @@ export default function HomePage() {
                     </div>
                     <h3>{video.title}</h3>
                     {video.description && <p>{video.description}</p>}
+                    {transcriptHits[video.id] && (
+                      <p className="video-snippet">
+                        {transcriptHits[video.id]}
+                      </p>
+                    )}
                   </div>
                 </button>
               );
@@ -602,10 +617,8 @@ export default function HomePage() {
                     >
                       <span className="watched-thumb">
                         <ThumbImage
-                          sources={thumbnailSources(
-                            video.thumbnail_url,
-                            video.video_url
-                          )}
+                          thumbnailUrl={video.thumbnail_url}
+                          videoUrl={video.video_url}
                         />
                       </span>
                       <span className="watched-text">
@@ -624,11 +637,14 @@ export default function HomePage() {
         </div>
 
         <div className="pagination-note">
-          <span>Showing up to 15 videos</span>
+          <span>
+            Showing {visibleVideos.length} lesson
+            {visibleVideos.length === 1 ? "" : "s"}
+          </span>
           <span className="dot" aria-hidden="true">·</span>
           <span>{scopeLabel}</span>
           <span className="dot" aria-hidden="true">·</span>
-          <span>Auto-refresh every 15 seconds</span>
+          <span>Refreshes when you return to this tab</span>
         </div>
       </section>
 
@@ -712,10 +728,8 @@ export default function HomePage() {
                       >
                         <span className="up-next-thumb">
                           <ThumbImage
-                            sources={thumbnailSources(
-                              video.thumbnail_url,
-                              video.video_url
-                            )}
+                            thumbnailUrl={video.thumbnail_url}
+                            videoUrl={video.video_url}
                           />
                         </span>
                         <span className="up-next-text">
