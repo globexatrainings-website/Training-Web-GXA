@@ -1,8 +1,8 @@
-
 "use client";
 
 import { FormEvent, useState } from "react";
 import { useRouter } from "next/navigation";
+import { PasswordField } from "@/components/PasswordField";
 import { supabase, supabaseConfigured } from "@/lib/supabase";
 
 export default function LoginPage() {
@@ -45,79 +45,99 @@ export default function LoginPage() {
 
   return (
     <main className="login-page">
+      <div className="login-layout">
 
-      <form className="portal-login-card" onSubmit={submit}>
+        <aside className="login-aside">
+          <span className="wordmark">
+            <i aria-hidden="true"></i>
+            GLOBEXA IMMIGRATION
+          </span>
 
-        {/* Globexa Short Logo */}
-<div className="login-brand">
-  <img
-    src="/Globexa_logo%20-%20Copy%20-%20Copy.png"
-    alt="Globexa Logo"
-  />
-</div>
-
-        <p className="eyebrow">GXA TRAININGS</p>
-
-        <h1>Trainee Login</h1>
-
-        <p className="login-subtitle">
-          Sign in with the email address and password provided to you.
-        </p>
-
-        <label htmlFor="trainee-email">
-          Email address
-        </label>
-
-        <input
-          id="trainee-email"
-          type="email"
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-          placeholder="you@example.com"
-          autoComplete="username"
-          required
-        />
-
-        <label htmlFor="trainee-password">
-          Password
-        </label>
-
-        <input
-          id="trainee-password"
-          type="password"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          placeholder="Enter your password"
-          autoComplete="current-password"
-          required
-        />
-
-        <button
-          className="primary-btn"
-          type="submit"
-          disabled={busy || !supabaseConfigured}
-        >
-          {busy ? "Signing in..." : "Log in to training"}
-        </button>
-
-        {!supabaseConfigured && (
-          <p className="login-error">
-            The website administrator has not configured Supabase.
+          <p className="eyebrow">GXA TRAININGS</p>
+          <h2>Your training, all in one calm place.</h2>
+          <p>
+            Settle in with the full library of recorded sessions, organised
+            into clear parts so you can pick up exactly where you left off.
           </p>
-        )}
 
-        {error && (
-          <p className="login-error">
-            {error}
+          <ul className="login-points">
+            <li>Clear parts that keep every lesson in order</li>
+            <li>Search any part in seconds</li>
+            <li>Watch on desktop, tablet or phone</li>
+          </ul>
+
+          <p className="login-aside-foot">
+            Confidential learning material · For registered trainees only
           </p>
-        )}
+        </aside>
 
-      </form>
+        <div className="login-panel">
+          <form className="portal-login-card" onSubmit={submit}>
 
-      <p className="login-footer">
-        Registered trainees only · Contact the administrator for access
-      </p>
+            {/* Globexa Short Logo */}
+            <div className="login-brand">
+              <img
+                src="/Globexa_logo%20-%20Copy%20-%20Copy.png"
+                alt="Globexa Logo"
+              />
+            </div>
 
+            <p className="eyebrow">TRAINEE ACCESS</p>
+
+            <h1>Trainee Login</h1>
+
+            <p className="login-subtitle">
+              Sign in with the email address and password provided to you.
+            </p>
+
+            <label htmlFor="trainee-email">
+              Email address
+            </label>
+
+            <input
+              id="trainee-email"
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="you@example.com"
+              autoComplete="username"
+              required
+            />
+
+            <PasswordField
+              id="trainee-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+
+            <button
+              className="primary-btn"
+              type="submit"
+              disabled={busy || !supabaseConfigured}
+            >
+              {busy ? "Signing in..." : "Log in to training"}
+            </button>
+
+            {!supabaseConfigured && (
+              <p className="login-error">
+                The website administrator has not configured Supabase.
+              </p>
+            )}
+
+            {error && (
+              <p className="login-error">
+                {error}
+              </p>
+            )}
+
+          </form>
+
+          <p className="login-footer">
+            Registered trainees only · Contact the administrator for access
+          </p>
+        </div>
+
+      </div>
     </main>
   );
 }
