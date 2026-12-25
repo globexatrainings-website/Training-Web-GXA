@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { isPortalAdmin } from "@/lib/adminAuth";
 
 export const runtime = "nodejs";
 
@@ -14,30 +15,6 @@ function serviceClient() {
   return createClient(url, key, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
-}
-
-async function isPortalAdmin(token: string) {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-
-  if (!url || !anonKey || !token) return false;
-
-  const client = createClient(url, anonKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-    global: { headers: { Authorization: `Bearer ${token}` } },
-  });
-
-  const { data, error } = await client.auth.getUser(token);
-
-  if (error || !data.user) return false;
-
-  const { data: adminRecord } = await client
-    .from("portal_admins")
-    .select("user_id")
-    .eq("user_id", data.user.id)
-    .maybeSingle();
-
-  return Boolean(adminRecord);
 }
 
 // Supabase's own messages can name tables, columns and existing accounts, so
