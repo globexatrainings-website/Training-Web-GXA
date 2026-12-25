@@ -763,6 +763,10 @@ button { cursor: pointer; }
   padding-left: 18px;
   border-left: 1px solid var(--line-soft);
 }
+.watch-title {
+  display: flex;
+  flex-direction: column;
+}
 .watch-title h2 {
   margin: 8px 0 6px;
   font-size: 20px;
@@ -771,6 +775,21 @@ button { cursor: pointer; }
   line-height: 1.3;
 }
 .watch-meta { margin: 0; color: var(--muted); font-size: 12.5px; }
+.watch-resources {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  margin-top: 10px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: var(--blue-soft);
+  color: var(--blue);
+  font-size: 13px;
+  font-weight: 700;
+  text-decoration: none;
+}
+.watch-resources:hover { background: var(--blue); color: #fff; }
 
 .side-head {
   display: flex;
@@ -1409,6 +1428,65 @@ button { cursor: pointer; }
   vertical-align: middle;
 }
 .progress-bar i { display: block; height: 100%; background: var(--blue); }
+
+/* Link checker */
+.check-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+.check-progress {
+  flex: 1 1 160px;
+  max-width: 260px;
+  height: 6px;
+  border-radius: 999px;
+  background: #e8edf6;
+  overflow: hidden;
+}
+.check-progress i {
+  display: block;
+  height: 100%;
+  background: var(--blue);
+  transition: width .2s;
+}
+.check-ok {
+  margin: 16px 0 0;
+  color: var(--green);
+  font-size: 13px;
+  font-weight: 700;
+}
+.check-count {
+  margin: 16px 0 8px;
+  color: var(--red);
+  font-size: 13px;
+  font-weight: 700;
+}
+.check-list { border-top: 1px solid var(--line-soft); }
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+.check-row:last-child { border-bottom: 0; }
+.check-text { min-width: 0; }
+.check-text strong {
+  display: block;
+  overflow-wrap: anywhere;
+  font-size: 13.5px;
+}
+.check-text small {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.check-text small.check-url {
+  color: #8a96aa;
+  overflow-wrap: anywhere;
+}
 
 .account-list { margin-top: 18px; border-top: 1px solid var(--line-soft); }
 .account-row {
