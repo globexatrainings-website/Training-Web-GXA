@@ -7,6 +7,7 @@ Country and visa filters that search the whole library
 Responsive video thumbnail grid
 Google Drive embedded playback
 Admin login, add, edit and delete video records
+Link checker in `/admin` that tests each lesson's thumbnail, video and resources link
 Supabase database and authentication
 Signed-in trainee viewing; admin-only management
 1. Create the Supabase backend
@@ -16,22 +17,22 @@ Paste and run, in this order: `supabase/schema.sql`, then `supabase/trainee-auth
 Open Authentication → Providers / Sign In and disable public email sign-ups.
 Open Authentication → Users and create your admin email and password manually.
 Open Project Settings → API and copy the Project URL and anon/public key.
-Row-level security lets signed-in trainees read the library and limits every write to the accounts listed in `portal_admins`. Keep public sign-ups disabled.
+Row-level security lets signed-in trainees read the library and limits every write to the accounts listed in `portal\_admins`. Keep public sign-ups disabled.
 2. Configure the website
 Copy `.env.example` to `.env.local`.
 Fill in the Supabase values:
 ```env
-NEXT_PUBLIC_SUPABASE_URL=https://YOUR-PROJECT.supabase.co
-NEXT_PUBLIC_SUPABASE_ANON_KEY=YOUR_SUPABASE_ANON_KEY
+NEXT\_PUBLIC\_SUPABASE\_URL=https://YOUR-PROJECT.supabase.co
+NEXT\_PUBLIC\_SUPABASE\_ANON\_KEY=YOUR\_SUPABASE\_ANON\_KEY
 ```
-One server-only variable is required for the trainee account panel and for quiz grading. Add it to `.env.local` locally and to the hosting environment when deployed — never prefix it with `NEXT_PUBLIC_`:
+One server-only variable is required for the trainee account panel and for quiz grading. Add it to `.env.local` locally and to the hosting environment when deployed — never prefix it with `NEXT\_PUBLIC\_`:
 ```env
-SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
+SUPABASE\_SERVICE\_ROLE\_KEY=your-service-role-key
 ```
 It is read only by `app/api/admin/trainees/route.ts` and `app/api/quiz/attempt/route.ts`.
 Trainee accounts
 The homepage requires a signed-in trainee. Accounts are Supabase email/password users: invite them from the Trainee accounts panel on `/admin`, or create them by hand in Authentication > Users. Keep public sign-ups disabled.
-Each opened lesson is recorded against the trainee's account in `lesson_progress`, and `/admin` shows a completion view. Classes and policies are in `supabase/README.md`.
+Each opened lesson is recorded against the trainee's account in `lesson\_progress`, and `/admin` shows a completion view. Classes and policies are in `supabase/README.md`.
 3. Run locally
 Install Node.js 20.9 or newer, then run:
 ```bash
@@ -43,17 +44,17 @@ Open http://localhost:3000. Admin page: http://localhost:3000/admin.
 Create a new public or private GitHub repository.
 Upload the contents of this folder (not the ZIP file itself).
 In https://vercel.com/, import that GitHub repository.
-In Vercel project settings, add the environment variables from `.env.local` (the two Supabase values plus `SUPABASE_SERVICE_ROLE_KEY`).
+In Vercel project settings, add the environment variables from `.env.local` (the two Supabase values plus `SUPABASE\_SERVICE\_ROLE\_KEY`).
 Deploy. Vercel will detect Next.js automatically.
 Open the deployed URL and test `/admin` and the trainee homepage.
 Important: GitHub Pages does not run a Next.js server app with this setup. Use Vercel (recommended) or another host that supports Next.js.
 5. Add a video
 In Google Drive, open the video and choose Share → General access → Anyone with the link → Viewer.
 Copy the video link.
-Share the thumbnail image with the same Viewer access and copy its image link. A direct image URL such as `https://drive.google.com/uc?export=view&id=FILE_ID` is usually suitable.
+Share the thumbnail image with the same Viewer access and copy its image link. A direct image URL such as `https://drive.google.com/uc?export=view\&id=FILE\_ID` is usually suitable.
 Visit your deployed site at `/admin` and sign in.
-Enter title, part, video link and thumbnail link. Click Add video.
-The portal converts common Google Drive `/file/d/FILE_ID/view` links into an embedded `/preview` player URL.
+Enter title, part, video link and thumbnail link. Optional: add a Resources link (PDF, checklist or folder) to show it under the video. Click Add video.
+The portal converts common Google Drive `/file/d/FILE\_ID/view` links into an embedded `/preview` player URL.
 Notes and limitations
 A part has no lesson limit. Its lessons show in part order, then by position, then by upload date.
 The portal stores links and metadata in Supabase; the video files remain in Google Drive.
