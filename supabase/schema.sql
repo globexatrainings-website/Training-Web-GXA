@@ -24,6 +24,8 @@ create table if not exists public.training_videos (
   title text not null,
   description text,
   part_number integer not null check (part_number between 1 and 10),
+  pipeline text not null default 'common'
+    check (pipeline in ('hr', 'finance', 'visa', 'marketing', 'sales', 'common')),
   country text,
   visa_type text,
   video_url text not null,
@@ -36,6 +38,27 @@ create table if not exists public.training_videos (
 alter table public.training_videos
   add column if not exists country text,
   add column if not exists visa_type text;
+
+-- Training pipelines: HR, Finance, Visa, Marketing, Sales and Common for all.
+-- Lessons created before this column existed, or tagged with an unknown
+-- pipeline, become common so every team keeps seeing them.
+alter table public.training_videos
+  add column if not exists pipeline text not null default 'common';
+
+alter table public.training_videos
+  alter column pipeline set default 'common';
+
+alter table public.training_videos
+  drop constraint if exists training_videos_pipeline_check;
+
+update public.training_videos
+  set pipeline = 'common'
+  where pipeline is null
+    or pipeline not in ('hr', 'finance', 'visa', 'marketing', 'sales', 'common');
+
+alter table public.training_videos
+  add constraint training_videos_pipeline_check
+  check (pipeline in ('hr', 'finance', 'visa', 'marketing', 'sales', 'common'));
 
 -- Optional display order inside a part. Lessons with a position sort first,
 -- then by created_at, so re-adding a lesson no longer moves it to the end.
