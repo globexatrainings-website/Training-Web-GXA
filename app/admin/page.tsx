@@ -27,6 +27,20 @@ type TraineeProgress = {
   last: string;
 };
 
+type BrokenLink = {
+  videoId: string;
+  title: string;
+  kind: string;
+  url: string;
+  reason: string;
+};
+
+const CHECK_LABELS: Record<string, string> = {
+  thumbnail: "Thumbnail",
+  video: "Video",
+  resources: "Resources"
+};
+
 const blank = {
   title: "",
   description: "",
@@ -36,7 +50,8 @@ const blank = {
   country: "",
   visa_type: "",
   video_url: "",
-  thumbnail_url: ""
+  thumbnail_url: "",
+  resources_url: ""
 };
 
 export default function AdminPage() {
@@ -66,6 +81,12 @@ export default function AdminPage() {
   // Lesson opens, grouped per trainee account
   const [progressSummary, setProgressSummary] = useState<TraineeProgress[]>([]);
   const [progressReady, setProgressReady] = useState(true);
+
+  // Link checker: tests the thumbnail, video and resources link of every lesson
+  const [checkBusy, setCheckBusy] = useState(false);
+  const [checkDone, setCheckDone] = useState(0);
+  const [checkBroken, setCheckBroken] = useState<BrokenLink[] | null>(null);
+  const [checkMessage, setCheckMessage] = useState("");
 
   // Trainee accounts, driven through the server route
   const [accounts, setAccounts] = useState<TraineeAccount[]>([]);
@@ -316,6 +337,13 @@ export default function AdminPage() {
       return;
     }
 
+    const resourcesUrl = form.resources_url.trim();
+
+    if (resourcesUrl && !/^https?:\/\//i.test(resourcesUrl)) {
+      setMessage("The resources link must start with http:// or https://.");
+      return;
+    }
+
     const wasEditing = Boolean(editing);
     const existingQuiz = editing ? quizCounts[editing] ?? 0 : 0;
 
@@ -327,6 +355,7 @@ export default function AdminPage() {
       description: form.description || null,
       country: form.country || null,
       visa_type: form.visa_type || null,
+      resources_url: resourcesUrl || null,
       position
     };
 
@@ -656,7 +685,8 @@ export default function AdminPage() {
       country: v.country ?? "",
       visa_type: v.visa_type ?? "",
       video_url: v.video_url,
-      thumbnail_url: v.thumbnail_url
+      thumbnail_url: v.thumbnail_url,
+      resources_url: v.resources_url ?? ""
     });
 
     window.scrollTo({
@@ -681,6 +711,90 @@ export default function AdminPage() {
     if (!error) {
       await loadVideos();
     }
+  }
+
+  // The browser cannot read the status of cross-site requests, so the server
+  // checks each lesson. Four lessons run at a time to stay inside the limit
+  // of one server request.
+  async function checkAllLinks() {
+    if (!supabase || !isAdmin || checkBusy) return;
+
+    const { data } = await supabase.auth.getSession();
+    const token = data.session?.access_token;
+
+    if (!token) {
+      setCheckMessage("Your session expired. Sign in again to check links.");
+      return;
+    }
+
+    setCheckBusy(true);
+    setCheckMessage("");
+    setCheckBroken(null);
+    setCheckDone(0);
+
+    const broken: BrokenLink[] = [];
+    let next = 0;
+    let failure = "";
+
+    async function worker() {
+      while (!failure && next < videos.length) {
+        const video = videos[next++];
+
+        try {
+          const res = await fetch("/api/admin/check-links", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${token}`
+            },
+            body: JSON.stringify({
+              thumbnail_url: video.thumbnail_url,
+              video_url: video.video_url,
+              resources_url: video.resources_url
+            })
+          });
+
+          const payload = await res.json().catch(() => ({}));
+
+          if (!res.ok) {
+            throw new Error(payload?.error ?? "The link check failed.");
+          }
+
+          const checks = (payload.checks ?? []) as {
+            kind: string;
+            url: string;
+            ok: boolean;
+            reason?: string;
+          }[];
+
+          for (const check of checks) {
+            if (check.ok) continue;
+
+            broken.push({
+              videoId: video.id,
+              title: video.title,
+              kind: check.kind,
+              url: check.url,
+              reason: check.reason ?? ""
+            });
+          }
+        } catch (err) {
+          failure =
+            err instanceof Error ? err.message : "The link check failed.";
+          break;
+        }
+
+        setCheckDone((count) => count + 1);
+      }
+    }
+
+    const workers = Math.min(4, videos.length);
+
+    await Promise.all(Array.from({ length: workers }, () => worker()));
+
+    setCheckBusy(false);
+    setCheckBroken(broken);
+    setCheckMessage(failure ? `The check stopped early: ${failure}` : "");
   }
 
   // Sign out
@@ -1044,6 +1158,27 @@ export default function AdminPage() {
           </label>
 
           <label className="wide">
+            Resources link (optional)
+
+            <input
+              type="url"
+              value={form.resources_url}
+              onChange={(e) =>
+                setForm({
+                  ...form,
+                  resources_url: e.target.value
+                })
+              }
+              placeholder="https://drive.google.com/file/d/..."
+            />
+
+            <span className="hint">
+              A PDF, checklist or folder that trainees can open under the
+              video. Share it in Drive as Anyone with the link, Viewer.
+            </span>
+          </label>
+
+          <label className="wide">
             Short description (optional)
 
             <textarea
@@ -1398,6 +1533,82 @@ export default function AdminPage() {
               </div>
             ))}
           </div>
+        )}
+
+      </section>
+
+      {/* Link checker */}
+      <section className="editor-card">
+
+        <h2>Check lesson links</h2>
+
+        <p className="hint">
+          Tests the thumbnail, video and resources link of every lesson. A
+          broken link usually means the Drive file is not shared as Anyone with
+          the link, Viewer.
+        </p>
+
+        <div className="check-toolbar">
+          <button
+            type="button"
+            className="primary-btn"
+            onClick={checkAllLinks}
+            disabled={checkBusy || videos.length === 0}
+          >
+            {checkBusy
+              ? `Checking ${checkDone} of ${videos.length}...`
+              : "Check all links"}
+          </button>
+
+          {checkBusy && (
+            <span className="check-progress" aria-hidden="true">
+              <i
+                style={{
+                  width: `${
+                    videos.length
+                      ? Math.round((checkDone / videos.length) * 100)
+                      : 0
+                  }%`
+                }}
+              ></i>
+            </span>
+          )}
+        </div>
+
+        {checkMessage && <p className="form-message">{checkMessage}</p>}
+
+        {checkBroken && !checkBusy && !checkMessage && checkBroken.length === 0 && (
+          <p className="check-ok">
+            All thumbnail, video and resources links work.
+          </p>
+        )}
+
+        {checkBroken && checkBroken.length > 0 && (
+          <>
+            <p className="check-count">
+              {checkBroken.length} broken link
+              {checkBroken.length === 1 ? "" : "s"}:
+            </p>
+
+            <div className="check-list">
+              {checkBroken.map((item, index) => (
+                <div
+                  className="check-row"
+                  key={`${item.videoId}-${item.kind}-${index}`}
+                >
+                  <div className="check-text">
+                    <strong>{item.title}</strong>
+                    <small>
+                      {CHECK_LABELS[item.kind] ?? item.kind} · {item.reason}
+                    </small>
+                    {item.url && (
+                      <small className="check-url">{item.url}</small>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </>
         )}
 
       </section>
