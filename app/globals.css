@@ -340,6 +340,47 @@ button { cursor: pointer; }
   box-shadow: var(--ring);
 }
 
+/* Pipeline tabs: HR, Finance, Visa, Marketing, Sales and Common for all */
+.pipeline-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 18px;
+}
+.pipeline-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fff;
+  color: #44526b;
+  font-size: 13.5px;
+  font-weight: 800;
+  transition: border-color .15s, background .15s, color .15s, box-shadow .15s;
+}
+.pipeline-tab:hover { border-color: #c3d0ee; background: #f7f9ff; color: var(--ink); }
+.pipeline-tab-count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #eef2f9;
+  color: #6c7a91;
+  font-size: 11px;
+  font-weight: 800;
+}
+.pipeline-tab[aria-pressed="true"] {
+  border-color: transparent;
+  background: linear-gradient(135deg, #2145e0, #1734b4);
+  color: #fff;
+  box-shadow: 0 10px 20px -12px rgba(28, 64, 217, .85);
+}
+.pipeline-tab[aria-pressed="true"] .pipeline-tab-count { background: rgba(255, 255, 255, .22); color: #fff; }
+
 /* Part rail */
 .part-rail {
   display: flex;
