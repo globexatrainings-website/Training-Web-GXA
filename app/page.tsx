@@ -4,7 +4,17 @@ import { useEffect, useMemo, useState, useCallback, useRef } from "react";
 import Link from "next/link";
 import { ThumbImage, getDriveFileId } from "@/components/ThumbImage";
 import { supabase, supabaseConfigured } from "@/lib/supabase";
-import { COUNTRIES, PARTS, TrainingVideo, VISA_TYPES } from "@/lib/types";
+import {
+  COUNTRIES,
+  PARTS,
+  PIPELINES,
+  Pipeline,
+  TrainingVideo,
+  VISA_TYPES,
+  inPipeline,
+  partLabel,
+  pipelineLabel,
+} from "@/lib/types";
 
 function driveEmbedUrl(raw: string) {
   const id = getDriveFileId(raw);
@@ -67,6 +77,7 @@ async function saveProgress(videoId: string) {
 }
 
 export default function HomePage() {
+  const [pipeline, setPipeline] = useState<Pipeline>("hr");
   const [part, setPart] = useState(1);
   const [videos, setVideos] = useState<TrainingVideo[]>([]);
   const [loading, setLoading] = useState(true);
@@ -258,10 +269,13 @@ export default function HomePage() {
   const upNext = useMemo(() => {
     if (!selected) return [];
 
-    const samePart = videos.filter(
+    const pool = videos.filter((v) => inPipeline(v.pipeline, selected.pipeline));
+    const samePart = pool.filter(
       (v) => v.part_number === selected.part_number && v.id !== selected.id
     );
-    const others = videos.filter((v) => v.part_number !== selected.part_number);
+    const others = pool.filter(
+      (v) => v.part_number !== selected.part_number
+    );
 
     return [...samePart, ...others].slice(0, 8);
   }, [videos, selected]);
@@ -285,34 +299,51 @@ export default function HomePage() {
     setSearch("");
   }
 
-  const visibleVideos = useMemo(
-    () =>
-      videos
-        .filter((v) => scopeFilter || v.part_number === part)
-        .filter((v) => country === "all" || v.country === country)
-        .filter((v) => visaType === "all" || v.visa_type === visaType)
-        .filter((v) => {
-          const term = search.trim().toLowerCase();
+  function selectPipeline(next: Pipeline) {
+    setPipeline(next);
+    setPart(1);
+    setCountry("all");
+    setVisaType("all");
+  }
 
-          if (!term) return true;
-
-          return (
-            `${v.title} ${v.description ?? ""}`.toLowerCase().includes(term) ||
-            Boolean(transcriptHits[v.id])
-          );
-        }),
-    [videos, part, search, country, visaType, scopeFilter, transcriptHits]
+  // Each pipeline has its own parts, counts and lessons, plus the common ones.
+  const pipelineVideos = useMemo(
+    () => videos.filter((v) => inPipeline(v.pipeline, pipeline)),
+    [videos, pipeline]
   );
+
+  const visibleVideos = useMemo(() => {
+    const term = search.trim().toLowerCase();
+
+    return pipelineVideos
+      .filter((v) => scopeFilter || v.part_number === part)
+      .filter((v) => country === "all" || v.country === country)
+      .filter((v) => visaType === "all" || v.visa_type === visaType)
+      .filter(
+        (v) =>
+          !term ||
+          `${v.title} ${v.description ?? ""}`.toLowerCase().includes(term) ||
+          Boolean(transcriptHits[v.id])
+      );
+  }, [
+    pipelineVideos,
+    part,
+    search,
+    country,
+    visaType,
+    scopeFilter,
+    transcriptHits,
+  ]);
 
   const partCounts = useMemo(() => {
     const counts = new Map<number, number>();
 
-    for (const video of videos) {
+    for (const video of pipelineVideos) {
       counts.set(video.part_number, (counts.get(video.part_number) ?? 0) + 1);
     }
 
     return counts;
-  }, [videos]);
+  }, [pipelineVideos]);
 
   const largestPart = Math.max(0, ...partCounts.values());
 
@@ -364,8 +395,8 @@ export default function HomePage() {
 
         <div className="hero-stats">
           <div className="hero-stat">
-            <strong>{loading ? "—" : videos.length}</strong>
-            <span>Lessons published</span>
+            <strong>{loading ? "—" : pipelineVideos.length}</strong>
+            <span>{pipelineLabel(pipeline)} lessons</span>
           </div>
           <div className="hero-stat">
             <strong>{loading ? "—" : partCounts.size}</strong>
@@ -406,7 +437,7 @@ export default function HomePage() {
             <p className="eyebrow">VIDEO COLLECTION</p>
             <h2>Browse training videos</h2>
             <p className="count-line">
-              {scopeLabel} · {visibleVideos.length} lesson
+              {pipelineLabel(pipeline)} · {scopeLabel} · {visibleVideos.length} lesson
               {visibleVideos.length === 1 ? "" : "s"}
               {search ? ` matching “${search}”` : ""}
             </p>
@@ -434,6 +465,27 @@ export default function HomePage() {
               />
             </div>
           </div>
+        </div>
+
+        <div
+          className="pipeline-tabs"
+          role="group"
+          aria-label="Training pipeline"
+        >
+          {PIPELINES.map((item) => (
+            <button
+              key={item.value}
+              type="button"
+              className="pipeline-tab"
+              aria-pressed={pipeline === item.value}
+              onClick={() => selectPipeline(item.value)}
+            >
+              {item.label}
+              <span className="pipeline-tab-count">
+                {videos.filter((v) => inPipeline(v.pipeline, item.value)).length}
+              </span>
+            </button>
+          ))}
         </div>
 
         <div className="part-rail" role="group" aria-label="Training parts">
@@ -535,7 +587,7 @@ export default function HomePage() {
             <p>
               {hasFilters
                 ? `No lesson ${scopeFilter ? "in the library" : `in ${scopeLabel}`} matches ${filterSummary}.`
-                : `Training videos for ${scopeLabel} will appear here.`}
+                : `${pipelineLabel(pipeline)} training videos for ${scopeLabel} will appear here.`}
             </p>
             {hasFilters && (
               <button
@@ -569,8 +621,7 @@ export default function HomePage() {
                   <div className="video-info">
                     <div className="video-tags">
                       <span className="part-badge">
-                        {PARTS.find((p) => p.number === video.part_number)
-                          ?.label ?? `Part ${video.part_number}`}
+                        {partLabel(video.part_number)}
                       </span>
                       {video.country && (
                         <span className="video-number">{video.country}</span>
@@ -623,10 +674,7 @@ export default function HomePage() {
                       </span>
                       <span className="watched-text">
                         <strong>{video.title}</strong>
-                        <small>
-                          {PARTS.find((p) => p.number === video.part_number)
-                            ?.label ?? `Part ${video.part_number}`}
-                        </small>
+                        <small>{partLabel(video.part_number)}</small>
                       </span>
                     </button>
                   );
@@ -698,10 +746,11 @@ export default function HomePage() {
                 <div className="watch-title">
                   <div className="video-tags">
                     <span className="part-badge">
-                      {PARTS.find((p) => p.number === selected.part_number)?.label ??
-                        `Part ${selected.part_number}`}
+                      {partLabel(selected.part_number)}
                     </span>
-                    <span className="video-number">Lesson</span>
+                    <span className="video-number">
+                      {pipelineLabel(selected.pipeline)}
+                    </span>
                   </div>
                   <h2>{selected.title}</h2>
                   <p className="watch-meta">
@@ -734,10 +783,7 @@ export default function HomePage() {
                         </span>
                         <span className="up-next-text">
                           <strong>{video.title}</strong>
-                          <small>
-                            {PARTS.find((p) => p.number === video.part_number)?.label ??
-                              `Part ${video.part_number}`}
-                          </small>
+                          <small>{partLabel(video.part_number)}</small>
                         </span>
                       </button>
                     );
