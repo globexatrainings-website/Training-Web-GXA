@@ -2,7 +2,8 @@
 
 import { useEffect, useMemo, useState, useCallback, useRef } from "react";
 import Link from "next/link";
-import { ThumbImage, getDriveFileId } from "@/components/ThumbImage";
+import { ThumbImage } from "@/components/ThumbImage";
+import { getDriveFileId } from "@/lib/links";
 import { supabase, supabaseConfigured } from "@/lib/supabase";
 import {
   COUNTRIES,
@@ -757,6 +758,16 @@ export default function HomePage() {
                     {selected.description ?? "Training lesson"} · Added{" "}
                     {new Date(selected.created_at).toLocaleDateString()}
                   </p>
+                  {selected.resources_url && (
+                    <a
+                      className="watch-resources"
+                      href={selected.resources_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      Open lesson resources ↗
+                    </a>
+                  )}
                 </div>
               </div>
 
