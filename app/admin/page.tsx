@@ -5,7 +5,15 @@ import Link from "next/link";
 import { ThumbImage } from "@/components/ThumbImage";
 import { PasswordField } from "@/components/PasswordField";
 import { supabase, supabaseConfigured } from "@/lib/supabase";
-import { COUNTRIES, PARTS, TrainingVideo, VISA_TYPES } from "@/lib/types";
+import {
+  COUNTRIES,
+  PARTS,
+  PIPELINES,
+  TrainingVideo,
+  VISA_TYPES,
+  partLabel,
+  pipelineLabel,
+} from "@/lib/types";
 
 type TraineeAccount = {
   id: string;
@@ -23,6 +31,7 @@ const blank = {
   title: "",
   description: "",
   part_number: 1,
+  pipeline: "common",
   position: "",
   country: "",
   visa_type: "",
@@ -49,6 +58,7 @@ export default function AdminPage() {
 
   // Bulk tagging for the lessons added before the filters existed
   const [bulkIds, setBulkIds] = useState<string[]>([]);
+  const [bulkPipeline, setBulkPipeline] = useState("");
   const [bulkCountry, setBulkCountry] = useState("");
   const [bulkVisa, setBulkVisa] = useState("");
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -242,10 +252,7 @@ export default function AdminPage() {
 
       body.set("title", video.title);
       body.set("description", video.description ?? "");
-      body.set(
-        "part",
-        PARTS[video.part_number - 1]?.label ?? ""
-      );
+      body.set("part", partLabel(video.part_number));
       body.set("transcript", sourceText);
       body.set("access_token", token);
 
@@ -420,13 +427,18 @@ export default function AdminPage() {
       return;
     }
 
-    const payload: { country?: string; visa_type?: string } = {};
+    const payload: {
+      pipeline?: string;
+      country?: string;
+      visa_type?: string;
+    } = {};
 
+    if (bulkPipeline) payload.pipeline = bulkPipeline;
     if (bulkCountry) payload.country = bulkCountry;
     if (bulkVisa) payload.visa_type = bulkVisa;
 
     if (!Object.keys(payload).length) {
-      setMessage("Choose a country or a visa type to apply.");
+      setMessage("Choose a pipeline, country or visa type to apply.");
       return;
     }
 
@@ -639,6 +651,7 @@ export default function AdminPage() {
       title: v.title,
       description: v.description ?? "",
       part_number: v.part_number,
+      pipeline: v.pipeline ?? "common",
       position: v.position?.toString() ?? "",
       country: v.country ?? "",
       visa_type: v.visa_type ?? "",
@@ -896,6 +909,26 @@ export default function AdminPage() {
           </label>
 
           <label>
+            Pipeline
+
+            <select
+              value={form.pipeline}
+              onChange={(e) =>
+                setForm({
+                  ...form,
+                  pipeline: e.target.value
+                })
+              }
+            >
+              {PIPELINES.map((item) => (
+                <option key={item.value} value={item.value}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label>
             Training part
 
             <select
@@ -1088,9 +1121,11 @@ export default function AdminPage() {
         <h2>Tag lessons in bulk</h2>
 
         <p className="hint">
-          The country and visa filters only return a lesson once it carries
-          both values. Tick the lessons that belong together, choose the pair,
-          then apply it in one go. Lessons without a tag are preselected.
+          Use bulk tagging to move lessons between the HR, Finance, Visa,
+          Marketing, Sales and Common for all pipelines, or to set the country
+          and visa type. Tick
+          the lessons that belong together, choose the values, then apply them
+          in one go. Lessons without a tag are preselected.
         </p>
 
         <div className="bulk-toolbar">
@@ -1138,8 +1173,9 @@ export default function AdminPage() {
                 <span className="bulk-item-text">
                   <strong>{v.title}</strong>
                   <small>
-                    {PARTS.find((p) => p.number === v.part_number)?.label ??
-                      `Part ${v.part_number}`}
+                    {pipelineLabel(v.pipeline)}
+                    {" · "}
+                    {partLabel(v.part_number)}
                     {" · "}
                     {v.country ?? "No country"}
                     {" · "}
@@ -1152,6 +1188,22 @@ export default function AdminPage() {
         )}
 
         <div className="form-grid bulk-selects">
+          <label>
+            Pipeline
+
+            <select
+              value={bulkPipeline}
+              onChange={(e) => setBulkPipeline(e.target.value)}
+            >
+              <option value="">Leave unchanged</option>
+              {PIPELINES.map((item) => (
+                <option key={item.value} value={item.value}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+          </label>
+
           <label>
             Country
 
@@ -1381,7 +1433,7 @@ export default function AdminPage() {
 
                 <p>
                   <span className="part-badge">
-                    {PARTS[v.part_number - 1]?.label}
+                    {pipelineLabel(v.pipeline)} · {partLabel(v.part_number)}
                   </span>
                   {quizCounts[v.id] ? (
                     <span className="quiz-badge">
