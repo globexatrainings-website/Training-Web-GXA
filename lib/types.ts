@@ -9,6 +9,7 @@ export type TrainingVideo = {
   position: number | null;
   video_url: string;
   thumbnail_url: string;
+  resources_url: string | null;
   created_at: string;
 };
 
